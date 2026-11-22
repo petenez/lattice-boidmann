@@ -1,0 +1,23 @@
+# CMake / Visual Studio build output
+build/
+.vs/
+x64/
+Debug/
+Release/
+
+# Compiled binaries and debug symbols
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.ilk
+*.idb
+*.iobj
+*.ipdb
+*.o
+*.exe.recipe
+
+# CMake-generated, machine-specific
+compile_commands.json
