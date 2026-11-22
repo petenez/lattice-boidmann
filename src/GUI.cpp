@@ -67,7 +67,7 @@ void GUI::update_walls() {
             }
         }
         // set all unset cells within radius to -1
-        #pragma omp parallel for
+        #pragma omp parallel for reduction(||: modified)
         for(int v = j_min; v <= j_max; ++v) {
             const int j = wrap(v, m_height);
             int dj = j - j_center;
@@ -88,14 +88,14 @@ void GUI::update_walls() {
             }
         }
         // check if all cells are set to -1
-        int nonnegatives = 0;
-        #pragma omp parallel for reduction(+: nonnegatives)
+        bool any_nonnegatives = false;
+        #pragma omp parallel for reduction(||: any_nonnegatives)
         for(int ij = 0; ij < m_width*m_height; ++ij) {
             if(m_p[ij] != -1.0f) {
-                nonnegatives = 1;
+                any_nonnegatives = true;
             }
         }
-        if(nonnegatives == 0) {
+        if(!any_nonnegatives) {
             // set all cells to 1
             #pragma omp parallel for
             for(int ij = 0; ij < m_width*m_height; ++ij) {
@@ -164,7 +164,7 @@ void GUI::update_walls() {
             }
         }
         // set all set cells within radius to 0
-        #pragma omp parallel for
+        #pragma omp parallel for reduction(||: modified)
         for(int v = j_min; v <= j_max; ++v) {
             const int j = wrap(v, m_height);
             int dj = j - j_center;
