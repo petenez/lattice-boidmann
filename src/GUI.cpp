@@ -10,6 +10,12 @@
 #include <algorithm>
 #include <chrono>
 
+namespace {
+    inline int wrap(const int p_i, const int p_dimension) {
+        return p_i < 0 ? p_i + p_dimension : (p_i >= p_dimension ? p_i - p_dimension : p_i);
+    }
+}
+
 GUI::GUI(const int p_width, const int p_height, const std::string& p_title, System& p_system)
     :
     m_width(p_width),
@@ -21,23 +27,15 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
     m_sprite(m_texture)
 {}
 
-int GUI::neighbor4(const int p_xy, const int p_n) {
-    const int dx[4] = {1, 0, -1, 0};
-    const int dy[4] = {0, 1, 0, -1};
-    const int x = p_xy%m_width;
-    const int y = p_xy/m_width;
-    return p_xy + dx[p_n] + ((x + dx[p_n] < 0) - (x + dx[p_n] >= m_width))*m_width + dy[p_n]*m_width + ((y + dy[p_n] < 0) - (y + dy[p_n] >= m_height))*m_height*m_width;
-}
+void GUI::update_walls() {
+    const auto neighbor = [this](const int p_ij, const int p_n) {
+        const int di[4] = {1, 0, -1, 0};
+        const int dj[4] = {0, 1, 0, -1};
+        const int i = p_ij%m_width + di[p_n];
+        const int j = p_ij/m_width + dj[p_n];
+        return m_width*wrap(j, m_height) + wrap(i, m_width);
+    };
 
-int GUI::neighbor8(const int p_xy, const int p_n) {
-    const int dx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
-    const int dy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-    const int x = p_xy%m_width;
-    const int y = p_xy/m_width;
-    return p_xy + dx[p_n] + ((x + dx[p_n] < 0) - (x + dx[p_n] >= m_width))*m_width + dy[p_n]*m_width + ((y + dy[p_n] < 0) - (y + dy[p_n] >= m_height))*m_height*m_width;
-}
-
-void GUI::update_obstacles() {
     bool is_left;
     if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
         is_left = true;
@@ -71,17 +69,17 @@ void GUI::update_obstacles() {
         // set all unset cells within radius to -1
         #pragma omp parallel for
         for(int v = j_min; v <= j_max; ++v) {
-            const int j = v < 0 ? v + m_height : (v >= m_height ? v - m_height : v);
+            const int j = wrap(v, m_height);
             int dj = j - j_center;
-            dj = dj > m_height/2 ? dj - m_height : (dj < -m_height/2 ? dj + m_height : dj);
+            dj = wrap(dj + m_height/2, m_height) - m_height/2;
             for(int u = i_min; u <= i_max; ++u) {
-                const int i = u < 0 ? u + m_width : (u >= m_width ? u - m_width : u);
+                const int i = wrap(u, m_width);
                 const int ij = m_width*j + i;
                 if(m_p[ij] == -1.0f) {
                     continue;
                 }
                 int di = i - i_center;
-                di = di > m_width/2 ? di - m_width : (di < -m_width/2 ? di + m_width : di);
+                di = wrap(di + m_width/2, m_width) - m_width/2;
                 if(di*di + dj*dj > m_radius*m_radius) {
                     continue;
                 }
@@ -115,7 +113,7 @@ void GUI::update_obstacles() {
                     continue;
                 }
                 for(int n = 0; n < 4; ++n) {
-                    const int ij_ = neighbor4(ij, n);
+                    const int ij_ = neighbor(ij, n);
                     if(m_p[ij_] == 0.0f) {
                         m_p[ij] = 1.0f;
                         curr_local.push_back(ij);
@@ -139,7 +137,7 @@ void GUI::update_obstacles() {
                 for(int idx = 0; idx < curr.size(); ++idx) {
                     const int ij = curr[idx];
                     for(int n = 0; n < 4; ++n) {
-                        const int ij_ = neighbor4(ij, n);
+                        const int ij_ = neighbor(ij, n);
                         if(m_p[ij_] == -1.0f) {
                             // The following two lines could result in a race condition but I haven't seen issues yet...
                             m_p[ij_] = step;
@@ -168,17 +166,17 @@ void GUI::update_obstacles() {
         // set all set cells within radius to 0
         #pragma omp parallel for
         for(int v = j_min; v <= j_max; ++v) {
-            const int j = v < 0 ? v + m_height : (v >= m_height ? v - m_height : v);
+            const int j = wrap(v, m_height);
             int dj = j - j_center;
-            dj = dj > m_height/2 ? dj - m_height : (dj < -m_height/2 ? dj + m_height : dj);
+            dj = wrap(dj + m_height/2, m_height) - m_height/2;
             for(int u = i_min; u <= i_max; ++u) {
-                const int i = u < 0 ? u + m_width : (u >= m_width ? u - m_width : u);
+                const int i = wrap(u, m_width);
                 const int ij = m_width*j + i;
                 if(m_p[ij] == 0.0f) {
                     continue;
                 }
                 int di = i - i_center;
-                di = di > m_width/2 ? di - m_width : (di < -m_width/2 ? di + m_width : di);
+                di = wrap(di + m_width/2, m_width) - m_width/2;
                 if(di*di + dj*dj > m_radius*m_radius) {
                     continue;
                 }
@@ -197,7 +195,7 @@ void GUI::update_obstacles() {
                     continue;
                 }
                 for(int n = 0; n < 4; ++n) {
-                    const int ij_ = neighbor4(ij, n);
+                    const int ij_ = neighbor(ij, n);
                     if(m_p[ij_] == 0.0f) {
                         m_p[ij] = 1.0f;
                         curr_local.push_back(ij);
@@ -221,7 +219,7 @@ void GUI::update_obstacles() {
                 for(int idx = 0; idx < curr.size(); ++idx) {
                     const int ij = curr[idx];
                     for(int n = 0; n < 4; ++n) {
-                        const int ij_ = neighbor4(ij, n);
+                        const int ij_ = neighbor(ij, n);
                         if(m_p[ij_] == -1.0f) {
                             // The following two lines could result in a race condition but I haven't seen issues yet...
                             m_p[ij_] = step;
@@ -291,7 +289,7 @@ void GUI::run() {
                 }
             }
             if(m_window.isOpen()) {
-                update_obstacles();
+                update_walls();
                 refresh();
             }
         }

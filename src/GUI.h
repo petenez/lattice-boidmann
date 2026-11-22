@@ -34,7 +34,7 @@ private:
 
     int neighbor4(const int p_xy, const int p_n);
     int neighbor8(const int p_xy, const int p_n);
-    void update_obstacles();
+    void update_walls();
     void refresh();
     void update_pixels();
 };
