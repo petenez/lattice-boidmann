@@ -14,39 +14,31 @@ namespace {
     inline int wrap(const int p_i, const int p_dimension) {
         return p_i < 0 ? p_i + p_dimension : (p_i >= p_dimension ? p_i - p_dimension : p_i);
     }
-}
 
-GUI::GUI(const int p_width, const int p_height, const std::string& p_title, System& p_system)
-    :
-    m_width(p_width),
-    m_height(p_height),
-    m_p(p_width*p_height),
-    m_system(p_system),
-    m_window(sf::VideoMode({static_cast<unsigned int>(p_width), static_cast<unsigned int>(p_height)}, 32), p_title),
-    m_pixels(p_width*p_height*4),
-    m_sprite(m_texture)
-{}
-
-void GUI::update_walls() {
-    const auto neighbor = [this](const int p_ij, const int p_n) {
+    inline int neighbor(const int p_ij, const int p_n, const int m_width, const int m_height) {
         const int di[4] = {1, 0, -1, 0};
         const int dj[4] = {0, 1, 0, -1};
         const int i = p_ij%m_width + di[p_n];
         const int j = p_ij/m_width + dj[p_n];
         return m_width*wrap(j, m_height) + wrap(i, m_width);
     };
+}
 
-    bool is_left;
-    if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
-        is_left = true;
-    }
-    else if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Right)) {
-        is_left = false;
-    }
-    else {
-        return;
-    }
-    bool modified = false;
+GUI::GUI(const int p_width, const int p_height, const std::string& p_title, System& p_system)
+    :
+    m_width(p_width),
+    m_height(p_height),
+    m_wall(p_width*p_height),
+    m_system(p_system),
+    m_window(sf::VideoMode({static_cast<unsigned int>(p_width), static_cast<unsigned int>(p_height)}, 32), p_title),
+    m_pixels(p_width*p_height*4),
+    m_sprite(m_texture)
+{}
+
+bool GUI::paint_walls(const bool p_is_left) {
+    bool draw = p_is_left;
+    bool wipe = !p_is_left;
+    float value = draw ? -1.0f : 0.0f;
     const sf::Vector2i mouse_pixel = sf::Mouse::getPosition(m_window);
     const sf::Vector2f mouse_position = m_window.mapPixelToCoords(mouse_pixel);
     int i_center = static_cast<int>(std::floor(mouse_position.x));
@@ -57,190 +49,141 @@ void GUI::update_walls() {
     const int i_max = i_center + std::min(m_radius, m_width/2);
     const int j_min = j_center - std::min(m_radius, m_height/2);
     const int j_max = j_center + std::min(m_radius, m_height/2);
-    if(is_left) {
-        // set all set cells to -1
-        #pragma omp parallel for
-        for(int ij = 0; ij < m_width*m_height; ++ij) {
-            if(m_p[ij] > 0.0f) {
-                m_p[ij] = -1.0f;
+    bool modified = false;
+    #pragma omp parallel for reduction(||: modified)
+    for(int v = j_min; v <= j_max; ++v) {
+        const int j = wrap(v, m_height);
+        int dj = j - j_center;
+        dj = wrap(dj + m_height/2, m_height) - m_height/2;
+        for(int u = i_min; u <= i_max; ++u) {
+            const int i = wrap(u, m_width);
+            const int ij = m_width*j + i;
+            if((draw && m_wall[ij] != 0.0f) || (wipe && m_wall[ij] == 0.0f)) {
                 continue;
             }
-        }
-        // set all unset cells within radius to -1
-        #pragma omp parallel for reduction(||: modified)
-        for(int v = j_min; v <= j_max; ++v) {
-            const int j = wrap(v, m_height);
-            int dj = j - j_center;
-            dj = wrap(dj + m_height/2, m_height) - m_height/2;
-            for(int u = i_min; u <= i_max; ++u) {
-                const int i = wrap(u, m_width);
-                const int ij = m_width*j + i;
-                if(m_p[ij] == -1.0f) {
-                    continue;
-                }
-                int di = i - i_center;
-                di = wrap(di + m_width/2, m_width) - m_width/2;
-                if(di*di + dj*dj > m_radius*m_radius) {
-                    continue;
-                }
-                m_p[ij] = -1.0f;
-                modified = true;
+            int di = i - i_center;
+            di = wrap(di + m_width/2, m_width) - m_width/2;
+            if(di*di + dj*dj > m_radius*m_radius) {
+                continue;
             }
+            m_wall[ij] = value;
+            modified = true;
         }
-        // check if all cells are set to -1
-        bool any_nonnegatives = false;
-        #pragma omp parallel for reduction(||: any_nonnegatives)
+    }
+    return modified;
+}
+
+void GUI::reset_walls() {
+    #pragma omp parallel for
+    for(int ij = 0; ij < m_width*m_height; ++ij) {
+        if(m_wall[ij] > 0.0f) {
+            m_wall[ij] = -1.0f;
+        }
+    }
+}
+
+bool GUI::is_all_walls() {
+    bool any_zeros = false;
+    #pragma omp parallel for reduction(||: any_zeros)
+    for(int ij = 0; ij < m_width*m_height; ++ij) {
+        if(m_wall[ij] == 0.0f) {
+            any_zeros = true;
+        }
+    }
+    return !any_zeros;
+}
+
+void GUI::set_all_walls() {
+    #pragma omp parallel for
+    for(int ij = 0; ij < m_width*m_height; ++ij) {
+        m_wall[ij] = 1.0f;
+    }
+}
+
+std::vector<int> GUI::get_wall_edges() {
+    std::vector<int> curr;
+    #pragma omp parallel
+    {
+        std::vector<int> curr_local;
+        #pragma omp for
         for(int ij = 0; ij < m_width*m_height; ++ij) {
-            if(m_p[ij] != -1.0f) {
-                any_nonnegatives = true;
+            if(m_wall[ij] != -1.0f) {
+                continue;
+            }
+            for(int n = 0; n < 4; ++n) {
+                const int ij_ = neighbor(ij, n, m_width, m_height);
+                if(m_wall[ij_] == 0.0f) {
+                    m_wall[ij] = 1.0f;
+                    curr_local.push_back(ij);
+                    break;
+                }
             }
         }
-        if(!any_nonnegatives) {
-            // set all cells to 1
-            #pragma omp parallel for
-            for(int ij = 0; ij < m_width*m_height; ++ij) {
-                m_p[ij] = 1.0f;
-            }
+        #pragma omp critical
+        {
+            curr.insert(curr.end(), curr_local.begin(), curr_local.end());
         }
-        // find edge cells
-        std::vector<int> curr;
+    }
+    return curr;
+}
+
+void GUI::propagate_walls(std::vector<int> p_curr) {
+    int step = 2;
+    while(p_curr.size() > 0) {
+        std::vector<int> next;
         #pragma omp parallel
         {
-            std::vector<int> curr_local;
+            std::vector<int> next_local;
             #pragma omp for
-            for(int ij = 0; ij < m_width*m_height; ++ij) {
-                if(m_p[ij] != -1.0f) {
-                    continue;
-                }
+            for(int idx = 0; idx < p_curr.size(); ++idx) {
+                const int ij = p_curr[idx];
                 for(int n = 0; n < 4; ++n) {
-                    const int ij_ = neighbor(ij, n);
-                    if(m_p[ij_] == 0.0f) {
-                        m_p[ij] = 1.0f;
-                        curr_local.push_back(ij);
-                        break;
+                    const int ij_ = neighbor(ij, n, m_width, m_height);
+                    if(m_wall[ij_] == -1.0f) {
+                        // The following two lines could result in a race condition but I haven't seen issues yet...
+                        m_wall[ij_] = step;
+                        next_local.push_back(ij_);
                     }
                 }
             }
             #pragma omp critical
             {
-                curr.insert(curr.end(), curr_local.begin(), curr_local.end());
+                next.insert(next.end(), next_local.begin(), next_local.end());
             }
         }
-        // increment potential layer by layer
-        int step = 2;
-        while(curr.size() > 0) {
-            std::vector<int> next;
-            #pragma omp parallel
-            {
-                std::vector<int> next_local;
-                #pragma omp for
-                for(int idx = 0; idx < curr.size(); ++idx) {
-                    const int ij = curr[idx];
-                    for(int n = 0; n < 4; ++n) {
-                        const int ij_ = neighbor(ij, n);
-                        if(m_p[ij_] == -1.0f) {
-                            // The following two lines could result in a race condition but I haven't seen issues yet...
-                            m_p[ij_] = step;
-                            next_local.push_back(ij_);
-                        }
-                    }
-                }
-                #pragma omp critical
-                {
-                    next.insert(next.end(), next_local.begin(), next_local.end());
-                }
-            }
-            std::swap(curr, next);
-            step++;
-        }
+        std::swap(p_curr, next);
+        step++;
+    }
+}
+void GUI::update_walls() {
+    bool is_left;
+    if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
+        is_left = true;
+    }
+    else if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Right)) {
+        is_left = false;
     }
     else {
-        // set all set cells to -1
-        #pragma omp parallel for
-        for(int ij = 0; ij < m_width*m_height; ++ij) {
-            if(m_p[ij] > 0.0f) {
-                m_p[ij] = -1.0f;
-                continue;
-            }
-        }
-        // set all set cells within radius to 0
-        #pragma omp parallel for reduction(||: modified)
-        for(int v = j_min; v <= j_max; ++v) {
-            const int j = wrap(v, m_height);
-            int dj = j - j_center;
-            dj = wrap(dj + m_height/2, m_height) - m_height/2;
-            for(int u = i_min; u <= i_max; ++u) {
-                const int i = wrap(u, m_width);
-                const int ij = m_width*j + i;
-                if(m_p[ij] == 0.0f) {
-                    continue;
-                }
-                int di = i - i_center;
-                di = wrap(di + m_width/2, m_width) - m_width/2;
-                if(di*di + dj*dj > m_radius*m_radius) {
-                    continue;
-                }
-                m_p[ij] = 0.0f;
-                modified = true;
-            }
-        }
-        // find edge cells
-        std::vector<int> curr;
-        #pragma omp parallel
-        {
-            std::vector<int> curr_local;
-            #pragma omp for
-            for(int ij = 0; ij < m_width*m_height; ++ij) {
-                if(m_p[ij] != -1.0f) {
-                    continue;
-                }
-                for(int n = 0; n < 4; ++n) {
-                    const int ij_ = neighbor(ij, n);
-                    if(m_p[ij_] == 0.0f) {
-                        m_p[ij] = 1.0f;
-                        curr_local.push_back(ij);
-                        break;
-                    }
-                }
-            }
-            #pragma omp critical
-            {
-                curr.insert(curr.end(), curr_local.begin(), curr_local.end());
-            }
-        }
-        // increment potential layer by layer
-        int step = 2;
-        while(curr.size() > 0) {
-            std::vector<int> next;
-            #pragma omp parallel
-            {
-                std::vector<int> next_local;
-                #pragma omp for
-                for(int idx = 0; idx < curr.size(); ++idx) {
-                    const int ij = curr[idx];
-                    for(int n = 0; n < 4; ++n) {
-                        const int ij_ = neighbor(ij, n);
-                        if(m_p[ij_] == -1.0f) {
-                            // The following two lines could result in a race condition but I haven't seen issues yet...
-                            m_p[ij_] = step;
-                            next_local.push_back(ij_);
-                        }
-                    }
-                }
-                #pragma omp critical
-                {
-                    next.insert(next.end(), next_local.begin(), next_local.end());
-                }
-            }
-            std::swap(curr, next);
-            step++;
-        }
-    }
-    if(!modified) {
         return;
     }
+
+    // draw or wipe walls
+    if(!paint_walls(is_left)) {
+       return;  // early exit if no modifications
+    }
+    // set wall cells to zero
+    reset_walls();
+    if(is_left) {
+        if(is_all_walls()) {    // if all cells are wall
+            set_all_walls();    // set all cells to one
+        }
+    }
+    // 1. find edge cells
+    // 2. propagate inward to increment wall cells layer by layer
+    propagate_walls(get_wall_edges());
+
     m_system.get_flag_input_available().wait_unset();
-    m_system.set_input(m_p);
+    m_system.set_input(m_wall);
     m_system.get_flag_input_available().set();
     if(m_system.get_flag_stop_requested().is_set()) {
         m_system.get_flag_input_available().unset();
@@ -388,7 +331,7 @@ void GUI::update_pixels() {
             const double H = std::fmod(std::atan2(v[ij], u[ij])*_2pi + 0.5, 1.0);
             //const double S = std::tanh(0.333*std::sqrt(u[ij]*u[ij] + v[ij]*v[ij])*_vel_mean*(d[ij]*_d_mean*(m_p[ij] > 0.0f) + (m_p[ij] == 0.0f)));
             const double S = std::tanh(0.333*std::sqrt(u[ij]*u[ij] + v[ij]*v[ij])*_vel_mean)*std::tanh(2.0*d[ij]*_d_mean);
-            const double V = std::tanh(0.333*d[ij]*_d_mean + 0.5*(m_p[ij] > 0.0f) + 0.25*is_inside);
+            const double V = std::tanh(0.333*d[ij]*_d_mean + 0.5*(m_wall[ij] > 0.0f) + 0.25*is_inside);
             //const double V = std::tanh(0.333*d[ij]*_d_mean + 0.025*m_p[ij]);
             if(S == 0) {
                 m_pixels[4*ij + 0] = (int)(255.0*V);
