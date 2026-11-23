@@ -171,11 +171,11 @@ void GUI::update_walls() {
     if(!paint_walls(is_left)) {
        return;  // early exit if no modifications
     }
-    // set wall cells to zero
+    // set wall cells to -1
     reset_walls();
     if(is_left) {
         if(is_all_walls()) {    // if all cells are wall
-            set_all_walls();    // set all cells to one
+            set_all_walls();    // set all cells to 1
         }
     }
     // 1. find edge cells
