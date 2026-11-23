@@ -38,9 +38,6 @@
         }
         const int i = blockIdx.x;
         const int j = blockIdx.y;
-        /*if((i - p_width/2)*(i - p_width/2) + (j - p_width/2)*(j - p_width/2) > 25) {
-            return;
-        }*/
         const int i_ = i + size_2;
         const int j_ = j + size_2;
         const int size_sq = p_size*p_size;
@@ -265,7 +262,6 @@
         else {
             // all mass was lost --> distribute m_prev evenly inside the circle
             if(k == 0 && l == 0) {
-                //printf("Warning: k_interact: All mass was lost at (i=%d, j=%d), redistributing m_prev = %f\n", i, j, m_prev);
                 p_state[ijkl + (p_size + 1)*size_2] = m_prev;
             }
             /*int num_inside = 0;
