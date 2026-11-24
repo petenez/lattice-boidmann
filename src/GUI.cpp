@@ -128,7 +128,6 @@ std::vector<int> GUI::get_wall_edges() {
 }
 
 void GUI::propagate_walls(std::vector<int> p_curr) {
-    int step = 2;
     while(p_curr.size() > 0) {
         std::vector<int> next;
         #pragma omp parallel
@@ -140,8 +139,8 @@ void GUI::propagate_walls(std::vector<int> p_curr) {
                 for(int n = 0; n < 4; ++n) {
                     const int ij_ = neighbor(ij, n, m_width, m_height);
                     if(m_wall[ij_] == -1.0f) {
-                        // The following two lines could result in a race condition but I haven't seen issues yet...
-                        m_wall[ij_] = step;
+                        m_wall[ij_] = m_wall[ij] + 1.0f;
+                        // This could result in a race condition but I haven't seen issues yet...
                         next_local.push_back(ij_);
                     }
                 }
@@ -152,7 +151,6 @@ void GUI::propagate_walls(std::vector<int> p_curr) {
             }
         }
         std::swap(p_curr, next);
-        step++;
     }
 }
 void GUI::update_walls() {
