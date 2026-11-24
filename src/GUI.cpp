@@ -139,8 +139,8 @@ void GUI::propagate_walls(std::vector<int> p_curr) {
                 for(int n = 0; n < 4; ++n) {
                     const int ij_ = neighbor(ij, n, m_width, m_height);
                     if(m_wall[ij_] == -1.0f) {
+                        // These could result in a race condition but no issues yet...
                         m_wall[ij_] = m_wall[ij] + 1.0f;
-                        // This could result in a race condition but I haven't seen issues yet...
                         next_local.push_back(ij_);
                     }
                 }
