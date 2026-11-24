@@ -24,8 +24,8 @@ public:
     Flag& get_flag_pause_requested();
     Flag& get_flag_stop_requested();
     const std::vector<float>& get_density() const;
-    std::pair<const std::vector<float>&, const std::vector<float>&> get_velocity() const;
-    void set_input(const std::vector<float>& p_p);
+    std::pair<const std::vector<float>&, const std::vector<float>&> get_uv() const;
+    void set_walls(const std::vector<float>& p_wall);
 
 private:
     const int m_width;
@@ -33,8 +33,8 @@ private:
     const int m_size;
     float* m_state = nullptr;
     float* m_state_ = nullptr;
-    float* m_p = nullptr; // "potential"
-    float* m_p_in = nullptr;
+    float* m_wall = nullptr;
+    float* m_wall_in = nullptr;
     float* m_d = nullptr;
     float* m_u = nullptr;
     float* m_v = nullptr;
@@ -48,6 +48,7 @@ private:
     Flag m_flag_pause_requested;
     Flag m_flag_stop_requested;
 
+    void update_walls();
     void interact();
     void step();
     void update_output();

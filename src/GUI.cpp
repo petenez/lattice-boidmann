@@ -182,7 +182,7 @@ void GUI::update_walls() {
     propagate_walls(get_wall_edges());
 
     m_system.get_flag_input_available().wait_unset();
-    m_system.set_input(m_wall);
+    m_system.set_walls(m_wall);
     m_system.get_flag_input_available().set();
     if(m_system.get_flag_stop_requested().is_set()) {
         m_system.get_flag_input_available().unset();
@@ -298,7 +298,7 @@ void GUI::refresh() {
 
 void GUI::update_pixels() {
     const std::vector<float>& d = m_system.get_density();
-    const auto& [u, v] = m_system.get_velocity();
+    const auto& [u, v] = m_system.get_uv();
     double mass = 0.0;
     double vel_mean = 0.0;
     // for debugging
@@ -328,10 +328,8 @@ void GUI::update_pixels() {
             int var_i;
             double var_h, var_1, var_2, var_3, var_r, var_g, var_b;
             const double H = std::fmod(std::atan2(v[ij], u[ij])*_2pi + 0.5, 1.0);
-            //const double S = std::tanh(0.333*std::sqrt(u[ij]*u[ij] + v[ij]*v[ij])*_vel_mean*(d[ij]*_d_mean*(m_p[ij] > 0.0f) + (m_p[ij] == 0.0f)));
             const double S = std::tanh(0.333*std::sqrt(u[ij]*u[ij] + v[ij]*v[ij])*_vel_mean)*std::tanh(2.0*d[ij]*_d_mean);
             const double V = std::tanh(0.333*d[ij]*_d_mean + 0.5*(m_wall[ij] > 0.0f) + 0.25*is_inside);
-            //const double V = std::tanh(0.333*d[ij]*_d_mean + 0.025*m_p[ij]);
             if(S == 0) {
                 m_pixels[4*ij + 0] = (int)(255.0*V);
                 m_pixels[4*ij + 1] = (int)(255.0*V);

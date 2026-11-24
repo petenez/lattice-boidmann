@@ -10,12 +10,7 @@
 #include "System.h"
 
     namespace {
-    inline void cuda_check(
-        cudaError_t p_error,
-        const char* p_expression,
-        const char* p_file,
-        int p_line
-    ) {
+    inline void cuda_check(cudaError_t p_error, const char* p_expression, const char* p_file, int p_line) {
         if(p_error != cudaSuccess) {
             throw std::runtime_error(
                 std::string(p_file) + ":" + std::to_string(p_line)
@@ -92,6 +87,25 @@
         }
     }
 
+    __global__ void k_update_boundaries_wall(const int p_width, const int p_height, float* p_wall) {
+        const int i = blockDim.x*blockIdx.x + threadIdx.x;
+        const int j = blockDim.y*blockIdx.y + threadIdx.y;
+        if(i >= p_width || j >= p_height) return;
+        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
+        if(i == 0) {
+            p_wall[ij_ + p_width] = p_wall[ij_];
+        }
+        else if(i == p_width - 1) {
+            p_wall[ij_ - p_width] = p_wall[ij_];
+        }
+        if(j == 0) {
+            p_wall[ij_ + (p_width + 2)*p_height] = p_wall[ij_];
+        }
+        else if(j == p_height - 1) {
+            p_wall[ij_ - (p_width + 2)*p_height] = p_wall[ij_];
+        }
+    }
+
     template <int t_size>
     using reduce = cub::BlockReduce<float, t_size, cub::BLOCK_REDUCE_WARP_REDUCTIONS, t_size>;
 
@@ -140,14 +154,14 @@
         const float* p_state,
         const int p_i_,
         const int p_j_,
-        const float p_x,
-        const float p_y
+        const float p_u,
+        const float p_v
     ) {
         const int size_2 = p_size/2;
         const int size_sq = p_size*p_size;
         const int width_pad = p_width + 2*size_2;
-        const float k = p_x + size_2;
-        const float l = p_y + size_2;
+        const float k = p_u + size_2;
+        const float l = p_v + size_2;
         const int k0 = static_cast<int>(floorf(k));
         const int l0 = static_cast<int>(floorf(l));
         const int k1 = k0 + 1;
@@ -173,7 +187,7 @@
     }
 
     template <int t_size>
-    __global__ void k_interact(const int p_width, const int p_size, float* p_state, float* p_p, curandStatePhilox4_32_10_t* p_rngs) {
+    __global__ void k_interact(const int p_width, const int p_size, float* p_state, float* p_wall, curandStatePhilox4_32_10_t* p_rngs) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -234,8 +248,8 @@
             const float vel_mean_abs = sqrtf(u_mean*u_mean + v_mean*v_mean);
             const float c_temp = vel_mean_abs == 0.0f ? 0.0f : c_shrink - 1.0f - c_trans*(vel_goal/vel_mean_abs - 1.0f);
             const float _c_shrink = 1.0f/c_shrink;
-            const float px = 0.5f*(p_p[ij_ + 1] - p_p[ij_ - 1]);
-            const float py = 0.5f*(p_p[ij_ + (p_width + 2)] - p_p[ij_ - (p_width + 2)]);
+            const float px = 0.5f*(p_wall[ij_ + 1] - p_wall[ij_ - 1]);
+            const float py = 0.5f*(p_wall[ij_ + (p_width + 2)] - p_wall[ij_ - (p_width + 2)]);
             const float u_src = (u + c_temp*u_mean - u_rand)*_c_shrink + px;
             const float v_src = (v + c_temp*v_mean - v_rand)*_c_shrink + py;
             d = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
@@ -243,11 +257,6 @@
 
                 // u_dst = c_shrink*(u_src - u_mean) + u_mean + [ min(5, p)/5*(-vel_goal*g/|g| - u_mean) ] + u_rand
                 // u_src = u_mean + (u_dst - u_mean - [ min(5, p)/5*(-vel_goal*g/|g| - u_mean) ] - u_rand)/c_shrink
-                
-                // TODO: m_p needs to be periodic too
-                /*const float gx = p[ij + 1] - p[ij - 1];
-                const float gy = p[ij + p_width] - p[ij - p_width];
-                const float g_abs = sqrtf(gx*gx + gy*gy);*/
         }
         __syncthreads();
         p_state[ijkl] = d;
@@ -303,32 +312,13 @@
         p_state_[ijkl] = p_state[ijkl_src];
     }
 
-    __global__ void k_copy_potential(const int p_width, const int p_height, const float* p_p_in, float* p_p) {
+    __global__ void k_copy_wall(const int p_width, const int p_height, const float* p_wall_in, float* p_wall) {
         const int i = blockDim.x*blockIdx.x + threadIdx.x;
         const int j = blockDim.y*blockIdx.y + threadIdx.y;
         if(i >= p_width || j >= p_height) return;
         const int ij = p_width*j + i;
         const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
-        p_p[ij_] = p_p_in[ij];
-    }
-
-    __global__ void k_update_boundaries_potential(const int p_width, const int p_height, float* p_p) {
-        const int i = blockDim.x*blockIdx.x + threadIdx.x;
-        const int j = blockDim.y*blockIdx.y + threadIdx.y;
-        if(i >= p_width || j >= p_height) return;
-        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
-        if(i == 0) {
-            p_p[ij_ + p_width] = p_p[ij_];
-        }
-        else if(i == p_width - 1) {
-            p_p[ij_ - p_width] = p_p[ij_];
-        }
-        if(j == 0) {
-            p_p[ij_ + (p_width + 2)*p_height] = p_p[ij_];
-        }
-        else if(j == p_height - 1) {
-            p_p[ij_ - (p_width + 2)*p_height] = p_p[ij_];
-        }
+        p_wall[ij_] = p_wall_in[ij];
     }
 
     __global__ void k_update_output(const int p_width, const int p_size, float* p_state, float* p_d, float* p_u, float* p_v) {
@@ -392,25 +382,25 @@ System::System(const int p_width, const int p_height, const int p_size)
     try {
         CUDA_CHECK(cudaMalloc(&m_state, width_pad*height_pad*size_sq*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_state_, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_p, (m_width + 2)*(m_height + 2)*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_p_in, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&m_wall, (m_width + 2)*(m_height + 2)*sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&m_wall_in, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_d, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_u, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_v, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_rngs, m_width*m_height*sizeof(curandStatePhilox4_32_10_t)));
+
         CUDA_CHECK(cudaMemset(m_state, 0.0f, width_pad*height_pad*size_sq*sizeof(float)));
         CUDA_CHECK(cudaMemset(m_state_, 0.0f, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_p, 0.0f, (m_width + 2)*(m_height + 2)*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_p_in, 0.0f, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_wall, 0.0f, (m_width + 2)*(m_height + 2)*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_wall_in, 0.0f, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMemset(m_d, 0.0f, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMemset(m_u, 0.0f, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMemset(m_v, 0.0f, m_width*m_height*sizeof(float)));
+
         dim3 grid(m_width, m_height);
         dim3 block(m_size, m_size);
         std::random_device rd;
         unsigned long long seed = rd();
-
-        // TODO: obstacles (remember to not initialize cells within m_size/2 of them)
 
         k_initialize_state<<<grid, block>>>(m_width, m_size, m_state, seed);
         CUDA_CHECK(cudaGetLastError());
@@ -449,23 +439,23 @@ const std::vector<float>& System::get_density() const {
     return m_d_out;
 }
 
-std::pair<const std::vector<float>&, const std::vector<float>&> System::get_velocity() const {
+std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv() const {
     return {m_u_out, m_v_out};
 }
 
-void System::set_input(const std::vector<float>& p_p) {
-    CUDA_CHECK(cudaMemcpy(m_p_in, p_p.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
+void System::set_walls(const std::vector<float>& p_wall) {
+    CUDA_CHECK(cudaMemcpy(m_wall_in, p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
 }
 
 void System::interact() {
     dim3 grid(m_width, m_height);
     switch(m_size) {
         case 11: {
-            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_p, m_rngs);
+            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs);
             break;
         }
         case 13: {
-            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_p, m_rngs);
+            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs);
             break;
         }
         default:
@@ -485,33 +475,23 @@ void System::update_output() {
     m_flag_output_requested.unset();
 }
 
+void System::update_walls() {
+    const int block_size = 32;
+    dim3 block(block_size, block_size);
+    dim3 grid((m_width + block_size - 1)/block_size, (m_height + block_size - 1)/block_size);
+    k_copy_wall<<<grid, block>>>(m_width, m_height, m_wall_in, m_wall);
+    CUDA_CHECK(cudaGetLastError());
+    k_update_boundaries_wall<<<grid, block>>>(m_width, m_height, m_wall);
+    CUDA_CHECK(cudaGetLastError());
+    m_flag_input_available.unset();
+}
+
 void System::step() {
-    // for debugging
-    /*{
-        float h_mass;
-        float* d_mass;
-        cudaMalloc(&d_mass, sizeof(float));
-        cudaMemset(d_mass, 0, sizeof(float));
-        dim3 grid(m_width, m_height);
-        count_mass<<<grid, 128>>>(m_width, m_size, m_state, d_mass);
-        cudaMemcpy(&h_mass, d_mass, sizeof(float), cudaMemcpyDeviceToHost);
-        cudaFree(d_mass);
-        printf("A: %f\n", h_mass);
-    }*/
-
-    // TODO: if still occurs, fix mass and velocity loss!
-
-    // interact
     interact();
-    
     dim3 grid(m_width, m_height);
     dim3 block(m_size, m_size);
-
-    // update boundaries
     k_update_boundaries<<<grid, block>>>(m_width, m_height, m_size, m_state);
     CUDA_CHECK(cudaGetLastError());
-
-    // transport
     k_transport<<<grid, block>>>(m_width, m_size, m_state, m_state_);
     CUDA_CHECK(cudaGetLastError());
     std::swap(m_state, m_state_);
@@ -524,14 +504,7 @@ void System::run() {
                 update_output();
             }
             if(m_flag_input_available.is_set()) {
-                const int block_size = 32;
-                dim3 block(block_size, block_size);
-                dim3 grid((m_width + block_size - 1)/block_size, (m_height + block_size - 1)/block_size);
-                k_copy_potential<<<grid, block>>>(m_width, m_height, m_p_in, m_p);
-                CUDA_CHECK(cudaGetLastError());
-                k_update_boundaries_potential<<<grid, block>>>(m_width, m_height, m_p);
-                CUDA_CHECK(cudaGetLastError());
-                m_flag_input_available.unset();
+                update_walls();
             }
             if(m_flag_pause_requested.is_set()) {
                 std::this_thread::sleep_for(std::chrono::microseconds(1000));
@@ -565,7 +538,8 @@ void System::free_device_memory() noexcept {
     release(m_v, "m_v");
     release(m_u, "m_u");
     release(m_d, "m_d");
-    release(m_p, "m_p");
+    release(m_wall, "m_wall");
+    release(m_wall_in, "m_wall_in");
     release(m_state_, "m_state_");
     release(m_state, "m_state");
 }
