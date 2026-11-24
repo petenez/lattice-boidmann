@@ -359,13 +359,13 @@ System::System(const int p_width, const int p_height, const int p_size)
         CUDA_CHECK(cudaMalloc(&m_v, m_width*m_height*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&m_rngs, m_width*m_height*sizeof(curandStatePhilox4_32_10_t)));
 
-        CUDA_CHECK(cudaMemset(m_state, 0.0f, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_state_, 0.0f, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_wall, 0.0f, (m_width + 2)*(m_height + 2)*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_wall_in, 0.0f, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_d, 0.0f, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_u, 0.0f, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_v, 0.0f, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_state, 0, width_pad*height_pad*size_sq*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_state_, 0, width_pad*height_pad*size_sq*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_wall, 0, (m_width + 2)*(m_height + 2)*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_wall_in, 0, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_d, 0, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_u, 0, m_width*m_height*sizeof(float)));
+        CUDA_CHECK(cudaMemset(m_v, 0, m_width*m_height*sizeof(float)));
 
         dim3 grid(m_width, m_height);
         dim3 block(m_size, m_size);
@@ -485,7 +485,9 @@ void System::run() {
         }
     }
     catch(...) {
-        std::abort();
+        m_flag_stop_requested.set();
+        m_flag_input_available.unset();
+        throw;
     }
     m_flag_input_available.unset();
 }
