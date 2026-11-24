@@ -48,43 +48,60 @@
         const int p_height,
         curandStatePhilox4_32_10_t* p_rngs,
         const unsigned long long p_seed
-) {
-    const int ij = blockDim.x*blockIdx.x + threadIdx.x;
-    const int size = p_width*p_height;
-    if (ij < size) {
-        curand_init(p_seed, ij, 0, &p_rngs[ij]);
+    ) {
+        const int ij = blockDim.x*blockIdx.x + threadIdx.x;
+        const int size = p_width*p_height;
+        if (ij < size) {
+            curand_init(p_seed, ij, 0, &p_rngs[ij]);
+        }
     }
-}
 
-    __global__ void k_update_boundaries(const int p_width, const int p_height, const int p_size, float* p_state) {
+    __global__ void k_update_output(const int p_width, const int p_size, float* p_state, float* p_d, float* p_u, float* p_v) {
         const int i = blockIdx.x;
         const int j = blockIdx.y;
         const int size_2 = p_size/2;
-        if(i >= size_2 && i < p_width - size_2 && j >= size_2 && j < p_height - size_2) {
-            return;
-        }
-        const int k = threadIdx.x;
-        const int l = threadIdx.y;
-        const int u = k - size_2;
-        const int v = l - size_2;
-        if(u*u + v*v >= size_2*size_2) {
-            return;
-        }
-        const int i_src = i + size_2;
-        const int j_src = j + size_2;
-        const int i_dst = i_src + (i < size_2 ? p_width : (i >= p_width - size_2 ? -p_width : 0));
-        const int j_dst = j_src + (j < size_2 ? p_height : (j >= p_height - size_2 ? -p_height : 0));
+        const int i_ = i + size_2;
+        const int j_ = j + size_2;
         const int size_sq = p_size*p_size;
-        const int width_pad = p_width + 2*size_2;
-        const int ijkl_src = size_sq*(width_pad*j_src + i_src) + p_size*l + k;
-        int ijkl_dst = size_sq*(width_pad*j_dst + i_dst) + p_size*l + k;
-        p_state[ijkl_dst] = p_state[ijkl_src];
-        if(i_dst != i_src && j_dst != j_src) {
-            ijkl_dst = size_sq*(width_pad*j_src + i_dst) + p_size*l + k;
-            p_state[ijkl_dst] = p_state[ijkl_src];
-            ijkl_dst = size_sq*(width_pad*j_dst + i_src) + p_size*l + k;
-            p_state[ijkl_dst] = p_state[ijkl_src];
+        float sd = 0.0f;
+        float su = 0.0f;
+        float sv = 0.0f;
+        for (int kl = threadIdx.x; kl < size_sq; kl += blockDim.x) {
+            const int k = kl%p_size;
+            const int l = kl/p_size;
+            const int u = k - size_2;
+            const int v = l - size_2;
+            if (u*u + v*v < size_2*size_2) {
+                const int width_pad = p_width + 2*size_2;
+                const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
+                const float d = p_state[ijkl];
+                sd += d;
+                su += d*u;
+                sv += d*v;
+            }
         }
+        using Reduce = cub::BlockReduce<float, 128>;
+        __shared__ Reduce::TempStorage temp;
+        const float d_sum = Reduce(temp).Sum(sd);
+        __syncthreads();
+        const float u_sum = Reduce(temp).Sum(su);
+        __syncthreads();
+        const float v_sum = Reduce(temp).Sum(sv);
+        if (threadIdx.x == 0) {
+            const int ij = p_width*j + i;
+            p_d[ij] = d_sum;
+            p_u[ij] = d_sum > 0.0f ? u_sum/d_sum : 0.0f;
+            p_v[ij] = d_sum > 0.0f ? v_sum/d_sum : 0.0f;
+        }
+    }
+
+    __global__ void k_copy_wall(const int p_width, const int p_height, const float* p_wall_in, float* p_wall) {
+        const int i = blockDim.x*blockIdx.x + threadIdx.x;
+        const int j = blockDim.y*blockIdx.y + threadIdx.y;
+        if(i >= p_width || j >= p_height) return;
+        const int ij = p_width*j + i;
+        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
+        p_wall[ij_] = p_wall_in[ij];
     }
 
     __global__ void k_update_boundaries_wall(const int p_width, const int p_height, float* p_wall) {
@@ -111,14 +128,7 @@
 
     template <int t_size>
     __device__ __forceinline__
-    void k_reduce_means(
-            const int p_width,
-            const int p_size,
-            float* p_state,
-            float& p_m_mean,
-            float& p_u_mean,
-            float& p_v_mean
-    ) {
+    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_m_mean, float& p_u_mean, float& p_v_mean) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -267,6 +277,37 @@
         }
     }
 
+    __global__ void k_update_boundaries(const int p_width, const int p_height, const int p_size, float* p_state) {
+        const int i = blockIdx.x;
+        const int j = blockIdx.y;
+        const int size_2 = p_size/2;
+        if(i >= size_2 && i < p_width - size_2 && j >= size_2 && j < p_height - size_2) {
+            return;
+        }
+        const int k = threadIdx.x;
+        const int l = threadIdx.y;
+        const int u = k - size_2;
+        const int v = l - size_2;
+        if(u*u + v*v >= size_2*size_2) {
+            return;
+        }
+        const int i_src = i + size_2;
+        const int j_src = j + size_2;
+        const int i_dst = i_src + (i < size_2 ? p_width : (i >= p_width - size_2 ? -p_width : 0));
+        const int j_dst = j_src + (j < size_2 ? p_height : (j >= p_height - size_2 ? -p_height : 0));
+        const int size_sq = p_size*p_size;
+        const int width_pad = p_width + 2*size_2;
+        const int ijkl_src = size_sq*(width_pad*j_src + i_src) + p_size*l + k;
+        int ijkl_dst = size_sq*(width_pad*j_dst + i_dst) + p_size*l + k;
+        p_state[ijkl_dst] = p_state[ijkl_src];
+        if(i_dst != i_src && j_dst != j_src) {
+            ijkl_dst = size_sq*(width_pad*j_src + i_dst) + p_size*l + k;
+            p_state[ijkl_dst] = p_state[ijkl_src];
+            ijkl_dst = size_sq*(width_pad*j_dst + i_src) + p_size*l + k;
+            p_state[ijkl_dst] = p_state[ijkl_src];
+        }
+    }
+
     __global__ void k_transport(const int p_width, const int p_size, float* p_state, float* p_state_) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -287,54 +328,6 @@
         const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
         const int ijkl_src = size_sq*(width_pad*j_src + i_src) + p_size*l + k;
         p_state_[ijkl] = p_state[ijkl_src];
-    }
-
-    __global__ void k_copy_wall(const int p_width, const int p_height, const float* p_wall_in, float* p_wall) {
-        const int i = blockDim.x*blockIdx.x + threadIdx.x;
-        const int j = blockDim.y*blockIdx.y + threadIdx.y;
-        if(i >= p_width || j >= p_height) return;
-        const int ij = p_width*j + i;
-        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
-        p_wall[ij_] = p_wall_in[ij];
-    }
-
-    __global__ void k_update_output(const int p_width, const int p_size, float* p_state, float* p_d, float* p_u, float* p_v) {
-        const int i = blockIdx.x;
-        const int j = blockIdx.y;
-        const int size_2 = p_size/2;
-        const int i_ = i + size_2;
-        const int j_ = j + size_2;
-        const int size_sq = p_size*p_size;
-        float sd = 0.0f;
-        float su = 0.0f;
-        float sv = 0.0f;
-        for (int kl = threadIdx.x; kl < size_sq; kl += blockDim.x) {
-            const int k = kl%p_size;
-            const int l = kl/p_size;
-            const int u = k - size_2;
-            const int v = l - size_2;
-            if (u*u + v*v < size_2*size_2) {
-                const int width_pad = p_width + 2*size_2;
-                const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
-                const float d = p_state[ijkl];
-                sd += d;
-                su += d*u;
-                sv += d*v;
-            }
-        }
-        using Reduce = cub::BlockReduce<float, 128>;
-        __shared__ Reduce::TempStorage temp;
-        const float d_sum = Reduce(temp).Sum(sd);
-        __syncthreads();
-        const float u_sum = Reduce(temp).Sum(su);
-        __syncthreads();
-        const float v_sum = Reduce(temp).Sum(sv);
-        if (threadIdx.x == 0) {
-            const int ij = p_width*j + i;
-            p_d[ij] = d_sum;
-            p_u[ij] = d_sum > 0.0f ? u_sum/d_sum : 0.0f;
-            p_v[ij] = d_sum > 0.0f ? v_sum/d_sum : 0.0f;
-        }
     }
 }   // namespace
 

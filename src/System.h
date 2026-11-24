@@ -17,7 +17,6 @@ public:
     System(const System&) = delete;
     System& operator=(const System&) = delete;
 
-    void run();
     Flag& get_flag_output_requested();
     Flag& get_flag_output_ready();
     Flag& get_flag_input_available();
@@ -26,6 +25,7 @@ public:
     const std::vector<float>& get_density() const;
     std::pair<const std::vector<float>&, const std::vector<float>&> get_uv() const;
     void set_walls(const std::vector<float>& p_wall);
+    void run();
 
 private:
     const int m_width;
@@ -48,10 +48,10 @@ private:
     Flag m_flag_pause_requested;
     Flag m_flag_stop_requested;
 
+    void update_output();
     void update_walls();
     void interact();
     void step();
-    void update_output();
     void free_device_memory() noexcept;
 };
 
