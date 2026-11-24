@@ -223,21 +223,16 @@
         }
         __syncthreads();
 
-        // transform
+        // transform velocity distribution:
         // - shrink with mean velocity as center
-        //   - if zero potential:
-        //     - translate radially toward goal velocity (step proportional to distance from goal velocity*) + random step
-        //   - if nonzero potential: // implement later
-        //     - translate toward goal velocity in negative gradient direction (* and to min(buffer, potential)) + random step
+        // - apply uniform translation to whole distribution:
+        //   - translate radially toward goal velocity (step proportional to distance of mean velocity from goal velocity)
+        //   - translate by random step
+        //   - translate by wall gradient
         
-        // u_dst = c_shrink*(u_src - u_mean) + u_mean + c_trans*(R/|u_mean| - 1)*u_mean + u_rand
-        // u_src = u_mean + (u_dst - u_mean - c_trans*(R/|u_mean| - 1)*u_mean - u_rand)/c_shrink
-        // u_src = (u_dst + (c_shrink - 1 - c_trans*(R/|u_mean| - 1))*u_mean - u_rand)/c_shrink
-        // u_src = (u_dst + temp*u_mean - u_rand)/c_shrink
-
-        // TODO: prevent mass loss
-        // u_mean_new = u_mean + c_trans*(R/|u_mean| - 1)*u_mean + u_rand
-        // u_mean_new = |u_mean_new| < R ? u_mean_new : R*u_mean_new/|u_mean_new|
+        // u_dst = c_shrink*(u_src - u_mean) + u_mean + c_trans*(vel_goal/|u_mean| - 1)*u_mean + u_rand + u_wall
+        // u_src = (u_dst + (c_shrink - 1 - c_trans*(vel_goal/|u_mean| - 1))*u_mean - u_rand - u_wall)/c_shrink
+        // u_src = (u_dst + c_temp*u_mean - u_rand - u_wall)/c_shrink
 
         float d = 0.0f;
         if(u*u + v*v < size_2*size_2) {
@@ -248,20 +243,16 @@
             const float vel_mean_abs = sqrtf(u_mean*u_mean + v_mean*v_mean);
             const float c_temp = vel_mean_abs == 0.0f ? 0.0f : c_shrink - 1.0f - c_trans*(vel_goal/vel_mean_abs - 1.0f);
             const float _c_shrink = 1.0f/c_shrink;
-            const float px = 0.5f*(p_wall[ij_ + 1] - p_wall[ij_ - 1]);
-            const float py = 0.5f*(p_wall[ij_ + (p_width + 2)] - p_wall[ij_ - (p_width + 2)]);
-            const float u_src = (u + c_temp*u_mean - u_rand)*_c_shrink + px;
-            const float v_src = (v + c_temp*v_mean - v_rand)*_c_shrink + py;
+            const float u_wall = 0.5f*(p_wall[ij_ + 1] - p_wall[ij_ - 1]);
+            const float v_wall = 0.5f*(p_wall[ij_ + (p_width + 2)] - p_wall[ij_ - (p_width + 2)]);
+            const float u_src = (u + c_temp*u_mean - u_rand + u_wall)*_c_shrink;
+            const float v_src = (v + c_temp*v_mean - v_rand + v_wall)*_c_shrink;
             d = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
-                
-
-                // u_dst = c_shrink*(u_src - u_mean) + u_mean + [ min(5, p)/5*(-vel_goal*g/|g| - u_mean) ] + u_rand
-                // u_src = u_mean + (u_dst - u_mean - [ min(5, p)/5*(-vel_goal*g/|g| - u_mean) ] - u_rand)/c_shrink
         }
         __syncthreads();
         p_state[ijkl] = d;
 
-        // normalize density to conserve mass
+        // normalize density to conserve mass (interpolation and capping result in loss)
         const float m_prev = m_mean;
         __syncthreads();
         k_reduce_means<t_size>(p_width, p_size, p_state, m_mean, u_mean, v_mean);
@@ -269,24 +260,10 @@
             p_state[ijkl] = (p_state[ijkl]/m_mean)*m_prev;
         }
         else {
-            // all mass was lost --> distribute m_prev evenly inside the circle
+            // all mass (if any to begin with) was lost --> set m_prev to zero velocity component
             if(k == 0 && l == 0) {
                 p_state[ijkl + (p_size + 1)*size_2] = m_prev;
             }
-            /*int num_inside = 0;
-            for(int k = 0; k < p_size; ++k) {
-                for(int l = 0; l < p_size; ++l) {
-                    const int u = k - size_2;
-                    const int v = l - size_2;
-                    if(u*u + v*v < size_2*size_2) {
-                        ++num_inside;
-                    }
-                }
-            }
-            const float d = m_prev/num_inside;
-            if(u*u + v*v < size_2*size_2) {
-                p_state[ijkl] = d;
-            }*/
         }
     }
 
@@ -374,8 +351,8 @@ System::System(const int p_width, const int p_height, const int p_size)
         throw std::invalid_argument("System::System: p_size must be odd.");
     }
 
-    // padded dimensions
     const int size_sq = m_size*m_size;
+    // padded dimensions
     const int width_pad = m_width + m_size/2*2;
     const int height_pad = m_height + m_size/2*2;
 
