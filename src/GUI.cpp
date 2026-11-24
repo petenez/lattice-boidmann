@@ -239,7 +239,11 @@ void GUI::run() {
         m_system.get_flag_stop_requested().set();
         m_window.close();
         if(m_future.valid()) {
-            m_future.wait();
+            try {
+                m_future.get();
+            } catch(const std::exception& error) {
+                std::cerr << "Error: " << error.what() << std::endl;
+            }
         }
         throw;
     }
