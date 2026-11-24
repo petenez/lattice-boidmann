@@ -424,23 +424,6 @@ void System::set_walls(const std::vector<float>& p_wall) {
     CUDA_CHECK(cudaMemcpy(m_wall_in, p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
 }
 
-void System::interact() {
-    dim3 grid(m_width, m_height);
-    switch(m_size) {
-        case 11: {
-            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs);
-            break;
-        }
-        case 13: {
-            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs);
-            break;
-        }
-        default:
-            throw std::invalid_argument("System::interact: unsupported velocity space size.");
-    }
-    CUDA_CHECK(cudaGetLastError());
-}
-
 void System::update_output() {
     dim3 grid(m_width, m_height);
     k_update_output<<<grid, 128>>>(m_width, m_size, m_state, m_d, m_u, m_v);
@@ -461,6 +444,23 @@ void System::update_walls() {
     k_update_boundaries_wall<<<grid, block>>>(m_width, m_height, m_wall);
     CUDA_CHECK(cudaGetLastError());
     m_flag_input_available.unset();
+}
+
+void System::interact() {
+    dim3 grid(m_width, m_height);
+    switch(m_size) {
+        case 11: {
+            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs);
+            break;
+        }
+        case 13: {
+            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs);
+            break;
+        }
+        default:
+            throw std::invalid_argument("System::interact: unsupported velocity space size.");
+    }
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void System::step() {
