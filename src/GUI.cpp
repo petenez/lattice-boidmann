@@ -153,6 +153,7 @@ void GUI::propagate_walls(std::vector<int> p_curr) {
         std::swap(p_curr, next);
     }
 }
+
 void GUI::update_walls() {
     bool is_left;
     if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {

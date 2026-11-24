@@ -303,34 +303,6 @@
         p_state_[ijkl] = p_state[ijkl_src];
     }
 
-    // for debugging
-    __global__ void k_count_mass(const int p_width, const int p_size, const float* p_state, float* p_mass) {
-        const int i = blockIdx.x;
-        const int j = blockIdx.y;
-        const int size_2 = p_size/2;
-        const int i_ = i + size_2;
-        const int j_ = j + size_2;
-        const int size_sq = p_size*p_size;
-        float sd = 0.0f;
-        for(int kl = threadIdx.x; kl < size_sq; kl += blockDim.x) {
-            const int k = kl%p_size;
-            const int l = kl/p_size;
-            const int u = k - size_2;
-            const int v = l - size_2;
-            if(u*u + v*v < size_2*size_2) {
-                const int width_pad = p_width + 2*size_2;
-                const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
-                sd += p_state[ijkl];
-            }
-        }
-        using Reduce = cub::BlockReduce<float, 128>;
-        __shared__ Reduce::TempStorage temp;
-        const float d_sum = Reduce(temp).Sum(sd);
-        if(threadIdx.x == 0) {
-            atomicAdd(p_mass, d_sum);
-        }
-    }
-
     __global__ void k_copy_potential(const int p_width, const int p_height, const float* p_p_in, float* p_p) {
         const int i = blockDim.x*blockIdx.x + threadIdx.x;
         const int j = blockDim.y*blockIdx.y + threadIdx.y;

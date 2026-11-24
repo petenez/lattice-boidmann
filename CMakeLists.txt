@@ -18,7 +18,6 @@ set_target_properties(LBM PROPERTIES
     CXX_STANDARD_REQUIRED YES
     CUDA_STANDARD 17
     CUDA_STANDARD_REQUIRED YES
-    CUDA_RUNTIME_LIBRARY Shared
 )
 
 target_compile_definitions(LBM PRIVATE _USE_MATH_DEFINES)
@@ -28,25 +27,15 @@ target_link_libraries(LBM PRIVATE
     OpenMP::OpenMP_CXX
 )
 
+# cudadevrt.lib (linked by CMake's VS generator) requests the static CRT (LIBCMT).
+# Keep the whole target on the dynamic CRT the rest of the project uses.
+if(MSVC)
+    target_link_options(LBM PRIVATE "/NODEFAULTLIB:LIBCMT")
+endif()
+
 add_custom_command(TARGET LBM POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_RUNTIME_DLLS:LBM>
         $<TARGET_FILE_DIR:LBM>
     COMMAND_EXPAND_LISTS
 )
-
-if(WIN32)
-    # CUDA 13+ moved the runtime DLL from bin/ to bin/x64/
-    file(GLOB cuda_runtime_dlls
-        "${CUDAToolkit_BIN_DIR}/cudart64_*.dll"
-        "${CUDAToolkit_BIN_DIR}/x64/cudart64_*.dll")
-    if(NOT cuda_runtime_dlls)
-        message(FATAL_ERROR "CUDA runtime DLL not found in ${CUDAToolkit_BIN_DIR}")
-    endif()
-    add_custom_command(TARGET LBM POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${cuda_runtime_dlls}
-            $<TARGET_FILE_DIR:LBM>
-        COMMAND_EXPAND_LISTS
-    )
-endif()
