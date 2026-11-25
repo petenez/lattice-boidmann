@@ -6,6 +6,9 @@
 #include "System.h"
 #include "GUI.h"
 
+//########################################################################################################
+// Main function for the interactive Lattice Boidmann simulation.
+//########################################################################################################
 int main() {
     std::cout << std::fixed << std::setprecision(15);
 

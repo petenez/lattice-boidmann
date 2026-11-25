@@ -32,12 +32,12 @@ private:
     sf::Texture m_texture;
     sf::Sprite m_sprite;
 
-    bool paint_walls(const bool p_is_left);
+    bool paint_walls(const bool p_is_draw);
     void reset_walls();
     bool is_all_walls();
     void set_all_walls();
     std::vector<int> get_wall_edges();
-    void propagate_walls(std::vector<int> p_curr);
+    void propagate_walls();
     void update_walls();
     void refresh();
     void update_pixels();

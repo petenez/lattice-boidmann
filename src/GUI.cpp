@@ -11,6 +11,15 @@
 #include <chrono>
 
 namespace {
+    //####################################################################################################
+    // Wrap an index around the given dimension for periodic boundary conditions.
+    //
+    // Parameters:
+    // - p_i: The index to wrap.
+    // - p_dimension: The size of the dimension.
+    //
+    // Returns the wrapped index within the range [0, p_dimension-1].
+    //####################################################################################################
     inline int wrap(const int p_i, const int p_dimension) {
         return p_i < 0 ? p_i + p_dimension : (p_i >= p_dimension ? p_i - p_dimension : p_i);
     }
@@ -24,6 +33,15 @@ namespace {
     };
 }
 
+//########################################################################################################
+// Constructor for the GUI class.
+// 
+// Parameters:
+// - p_width: The width of the GUI window.
+// - p_height: The height of the GUI window.
+// - p_title: The title of the GUI window.
+// - p_system: Reference to the system object associated with the GUI.
+//########################################################################################################
 GUI::GUI(const int p_width, const int p_height, const std::string& p_title, System& p_system)
     :
     m_width(p_width),
@@ -35,16 +53,27 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
     m_sprite(m_texture)
 {}
 
-bool GUI::paint_walls(const bool p_is_left) {
-    bool draw = p_is_left;
-    bool wipe = !p_is_left;
+//########################################################################################################
+// Paint or wipe walls in the GUI.
+//
+// Parameters:
+// - p_is_draw: If true, draw walls; if false, erase walls.
+//
+// Returns:
+// - True if any pixels were modified, false otherwise.
+//########################################################################################################
+bool GUI::paint_walls(const bool p_is_draw) {
+    bool draw = p_is_draw;
+    bool wipe = !p_is_draw;
     float value = draw ? -1.0f : 0.0f;
     const sf::Vector2i mouse_pixel = sf::Mouse::getPosition(m_window);
     const sf::Vector2f mouse_position = m_window.mapPixelToCoords(mouse_pixel);
     int i_center = static_cast<int>(std::floor(mouse_position.x));
     int j_center = static_cast<int>(std::floor(mouse_position.y));
+    // clamp the center coordinates to be within the window area
     i_center = std::min(std::max(i_center, 0), m_width - 1);
     j_center = std::min(std::max(j_center, 0), m_height - 1);
+    // min expression keeps the paint area from overlapping with itself (periodic boundaries)
     const int i_min = i_center - std::min(m_radius, m_width/2);
     const int i_max = i_center + std::min(m_radius, m_width/2);
     const int j_min = j_center - std::min(m_radius, m_height/2);
@@ -59,12 +88,12 @@ bool GUI::paint_walls(const bool p_is_left) {
             const int i = wrap(u, m_width);
             const int ij = m_width*j + i;
             if((draw && m_wall[ij] != 0.0f) || (wipe && m_wall[ij] == 0.0f)) {
-                continue;
+                continue;   // pixel already in the desired state
             }
             int di = i - i_center;
             di = wrap(di + m_width/2, m_width) - m_width/2;
             if(di*di + dj*dj > m_radius*m_radius) {
-                continue;
+                continue;   // pixel outside the paint radius
             }
             m_wall[ij] = value;
             modified = true;
@@ -73,6 +102,9 @@ bool GUI::paint_walls(const bool p_is_left) {
     return modified;
 }
 
+//########################################################################################################
+// Reset all wall pixels to indeterminate state.
+//########################################################################################################
 void GUI::reset_walls() {
     #pragma omp parallel for
     for(int ij = 0; ij < m_width*m_height; ++ij) {
@@ -82,6 +114,12 @@ void GUI::reset_walls() {
     }
 }
 
+//########################################################################################################
+// Check if all pixels are set as wall.
+//
+// Returns:
+// - True if all pixels are set, false otherwise.
+//########################################################################################################
 bool GUI::is_all_walls() {
     bool any_zeros = false;
     #pragma omp parallel for reduction(||: any_zeros)
@@ -93,6 +131,9 @@ bool GUI::is_all_walls() {
     return !any_zeros;
 }
 
+//########################################################################################################
+// Set all pixels to 1.
+//########################################################################################################
 void GUI::set_all_walls() {
     #pragma omp parallel for
     for(int ij = 0; ij < m_width*m_height; ++ij) {
@@ -100,46 +141,64 @@ void GUI::set_all_walls() {
     }
 }
 
+//########################################################################################################
+// Get the wall edge pixel indices.
+//
+// Returns:
+// - A vector of the wall edge pixel indices.
+//########################################################################################################
 std::vector<int> GUI::get_wall_edges() {
     std::vector<int> curr;
     #pragma omp parallel
     {
         std::vector<int> curr_local;
         #pragma omp for
+        // iterate over all pixels
         for(int ij = 0; ij < m_width*m_height; ++ij) {
             if(m_wall[ij] != -1.0f) {
-                continue;
+                continue;   // skip non-wall pixels
             }
+            // iterate over the current pixel's neighbors
             for(int n = 0; n < 4; ++n) {
                 const int ij_ = neighbor(ij, n, m_width, m_height);
                 if(m_wall[ij_] == 0.0f) {
-                    m_wall[ij] = 1.0f;
+                    m_wall[ij] = 1.0f;  // neighbor is non-wall --> current wall pixel is at edge
                     curr_local.push_back(ij);
-                    break;
+                    break;  // current at edge --> done
                 }
             }
         }
         #pragma omp critical
         {
+            // merge threads' local vectors into the global vector
             curr.insert(curr.end(), curr_local.begin(), curr_local.end());
         }
     }
     return curr;
 }
 
-void GUI::propagate_walls(std::vector<int> p_curr) {
-    while(p_curr.size() > 0) {
+//########################################################################################################
+// Propagate and increment wall pixel values inward layer by layer.
+//########################################################################################################
+void GUI::propagate_walls() {
+    // find wall edge pixels first
+    std::vector<int> curr = get_wall_edges();
+    // iterate over the layers of wall pixels
+    while(curr.size() > 0) {
         std::vector<int> next;
         #pragma omp parallel
         {
             std::vector<int> next_local;
+            // iterate over the current layer
             #pragma omp for
-            for(int idx = 0; idx < p_curr.size(); ++idx) {
-                const int ij = p_curr[idx];
+            for(int idx = 0; idx < curr.size(); ++idx) {
+                const int ij = curr[idx];
+                // iterate over the current pixel's neighbors
                 for(int n = 0; n < 4; ++n) {
                     const int ij_ = neighbor(ij, n, m_width, m_height);
                     if(m_wall[ij_] == -1.0f) {
-                        // These could result in a race condition but no issues yet...
+                        // neighbor in indeterminate state --> next layer
+                        // race condition possible in theory but apparently not in practice
                         m_wall[ij_] = m_wall[ij] + 1.0f;
                         next_local.push_back(ij_);
                     }
@@ -147,40 +206,46 @@ void GUI::propagate_walls(std::vector<int> p_curr) {
             }
             #pragma omp critical
             {
+                // merge threads' local vectors into the global vector
                 next.insert(next.end(), next_local.begin(), next_local.end());
             }
         }
-        std::swap(p_curr, next);
+        // swap the next layer of pixels into curr
+        std::swap(curr, next);
     }
 }
 
+//########################################################################################################
+// Update wall pixels based on user input and send to the system. The wall pixel values form a Manhattan
+// distance map from non-wall pixels.
+//########################################################################################################
 void GUI::update_walls() {
-    bool is_left;
+    bool is_draw;
     if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
-        is_left = true;
+        is_draw = true;
     }
     else if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Right)) {
-        is_left = false;
+        is_draw = false;
     }
     else {
         return;
     }
 
     // draw or wipe walls
-    if(!paint_walls(is_left)) {
+    if(!paint_walls(is_draw)) {
        return;  // early exit if no modifications
     }
-    // set wall cells to -1
+    // set wall pixels to indeterminate state
     reset_walls();
-    if(is_left) {
-        if(is_all_walls()) {    // if all cells are wall
-            set_all_walls();    // set all cells to 1
+    if(is_draw) {
+        if(is_all_walls()) {    // if all pixels are wall
+            set_all_walls();    // set all pixels to 1
         }
     }
-    // 1. find edge cells
-    // 2. propagate inward to increment wall cells layer by layer
-    propagate_walls(get_wall_edges());
+    // propagate and increment wall pixel values inward layer by layer
+    propagate_walls();
 
+    // send updated wall pixels to the system and handle the flags
     m_system.get_flag_input_available().wait_unset();
     m_system.set_walls(m_wall);
     m_system.get_flag_input_available().set();
@@ -305,18 +370,11 @@ void GUI::update_pixels() {
     const auto& [u, v] = m_system.get_uv();
     double mass = 0.0;
     double vel_mean = 0.0;
-    // for debugging
-    //double pu = 0.0;
-    //double pv = 0.0;
     #pragma omp parallel for reduction(+:mass, vel_mean/*, pu, pv*/)
     for(int ij = 0; ij < d.size(); ++ij) {
         mass += d[ij];
-        // for debugging
-        //pu += d[ij]*u[ij];
-        //pv += d[ij]*v[ij];
         vel_mean += d[ij]*sqrt(u[ij]*u[ij] + v[ij]*v[ij]);
     }
-    //std::cout << "mass per cell = " << mass/d.size() << std::endl;
     const double _vel_mean = mass/vel_mean;
     const double _2pi = 0.5/M_PI;
     const double _d_mean = d.size()/mass;
