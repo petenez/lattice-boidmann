@@ -9,7 +9,16 @@
 
 #include "System.h"
 
-    namespace {
+namespace {
+    //####################################################################################################
+    // Checks the result of a CUDA operation and throws an exception if it failed.
+    //
+    // Parameters:
+    //   p_error: The CUDA error code to check.
+    //   p_expression: The string representation of the CUDA expression.
+    //   p_file: The file in which the CUDA expression is located.
+    //   p_line: The line number of the CUDA expression.
+    //####################################################################################################
     inline void cuda_check(cudaError_t p_error, const char* p_expression, const char* p_file, int p_line) {
         if(p_error != cudaSuccess) {
             throw std::runtime_error(
@@ -19,9 +28,21 @@
         }
     }
 
+    //####################################################################################################
+    // Macro for checking the result of a CUDA operation.
+    //####################################################################################################
     #define CUDA_CHECK(expression) \
     cuda_check((expression), #expression, __FILE__, __LINE__)
 
+    //####################################################################################################
+    // Initializes the state array with random values.
+    //
+    // Parameters:
+    //   p_width: The width of the cell grid.
+    //   p_size: The linear size of the velocity distribution.
+    //   p_state: The state array to initialize.
+    //   p_seed: The random seed.
+    //####################################################################################################
     __global__ void k_initialize_state(const int p_width, const int p_size, float* p_state, unsigned long long p_seed) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -29,7 +50,7 @@
         const int u = k - size_2;
         const int v = l - size_2;
         if(u*u + v*v >= size_2*size_2) {
-            return;
+            return; // cap the velocities
         }
         const int i = blockIdx.x;
         const int j = blockIdx.y;
@@ -43,6 +64,15 @@
         p_state[ijkl] = curand_uniform(&rng);
     }
 
+    //####################################################################################################
+    // Initializes the random number generators for each cell.
+    //
+    // Parameters:
+    //   p_width: The width of the cell grid.
+    //   p_height: The height of the cell grid.
+    //   p_rngs: The array of random number generators to initialize.
+    //   p_seed: The random seed.
+    //####################################################################################################
     __global__ void k_initialize_rngs(
         const int p_width,
         const int p_height,
@@ -56,7 +86,25 @@
         }
     }
 
-    __global__ void k_update_output(const int p_width, const int p_size, float* p_state, float* p_d, float* p_u, float* p_v) {
+    //####################################################################################################
+    // Updates the output arrays (density and velocity) for each cell.
+    //
+    // Parameters:
+    //   p_width: The width of the cell grid.
+    //   p_size: The linear size of the velocity distribution.
+    //   p_state: The state array containing the velocity distributions.
+    //   p_d: The output mean density.
+    //   p_u: The output mean velocity x-component.
+    //   p_v: The output mean velocity y-component.
+    //####################################################################################################
+    __global__ void k_update_output(
+        const int p_width,
+        const int p_size,
+        float* p_state,
+        float* p_d,
+        float* p_u,
+        float* p_v
+    ) {
         const int i = blockIdx.x;
         const int j = blockIdx.y;
         const int size_2 = p_size/2;

@@ -9,6 +9,10 @@
 struct curandStatePhilox4_32_10;
 typedef struct curandStatePhilox4_32_10 curandStatePhilox4_32_10_t;
 
+//########################################################################################################
+// System class for managing the Lattice Boidmann simulation. See the readme for more details on the
+// simulation model..
+//########################################################################################################
 class System {
 public:
     System(const int p_width, const int p_height, const int p_size);
