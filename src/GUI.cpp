@@ -365,12 +365,17 @@ void GUI::refresh() {
     }
 }
 
+//########################################################################################################
+// Updates the pixel buffer based on the current state of the simulation, and the paint circle.
+//########################################################################################################
 void GUI::update_pixels() {
+    // get densities and velocities from the system
     const std::vector<float>& d = m_system.get_density();
     const auto& [u, v] = m_system.get_uv();
     double mass = 0.0;
     double vel_mean = 0.0;
-    #pragma omp parallel for reduction(+:mass, vel_mean/*, pu, pv*/)
+    // iterate over pixels to compute total mass and mean velocity
+    #pragma omp parallel for reduction(+:mass, vel_mean)
     for(int ij = 0; ij < d.size(); ++ij) {
         mass += d[ij];
         vel_mean += d[ij]*sqrt(u[ij]*u[ij] + v[ij]*v[ij]);
@@ -378,27 +383,31 @@ void GUI::update_pixels() {
     const double _vel_mean = mass/vel_mean;
     const double _2pi = 0.5/M_PI;
     const double _d_mean = d.size()/mass;
+    // iterate over pixels
     #pragma omp parallel for
     for(int j = 0; j < m_height; ++j) {
         int dj = j - m_y;
-        dj = dj < -m_height/2 ? dj + m_height : (dj > m_height/2 ? dj - m_height : dj);
+        dj = wrap(dj + m_height/2, m_height) - m_height/2;
         for(int i = 0; i < m_width; ++i) {
-            int di = i - m_x;
-            di = di < -m_width/2 ? di + m_width : (di > m_width/2 ? di - m_width : di);
-            bool is_inside = (di*di + dj*dj <= m_radius*m_radius);
             int ij = j*m_width + i;
-            int var_i;
-            double var_h, var_1, var_2, var_3, var_r, var_g, var_b;
+            int di = i - m_x;
+            di = wrap(di + m_width/2, m_width) - m_width/2;
+            bool is_inside = (di*di + dj*dj <= m_radius*m_radius);
+            // pixel hue based on velocity direction
             const double H = std::fmod(std::atan2(v[ij], u[ij])*_2pi + 0.5, 1.0);
+            // pixel saturation based on velocity magnitude and density
             const double S = std::tanh(0.333*std::sqrt(u[ij]*u[ij] + v[ij]*v[ij])*_vel_mean)*std::tanh(2.0*d[ij]*_d_mean);
+            // pixel value (brightness) based on density, wall presence, and whether inside paint radius
             const double V = std::tanh(0.333*d[ij]*_d_mean + 0.5*(m_wall[ij] > 0.0f) + 0.25*is_inside);
-            if(S == 0) {
+            if(S == 0) {    // grayscale
                 m_pixels[4*ij + 0] = (int)(255.0*V);
                 m_pixels[4*ij + 1] = (int)(255.0*V);
                 m_pixels[4*ij + 2] = (int)(255.0*V);
                 m_pixels[4*ij + 3] = 255;
             }
-            else {
+            else {  // map HSV to RGB
+                int var_i;
+                double var_h, var_1, var_2, var_3, var_r, var_g, var_b;
                 var_h = H*6;
                 if (var_h == 6) var_h = 0;
                 var_i = int(var_h);
