@@ -24,7 +24,21 @@ namespace {
         return p_i < 0 ? p_i + p_dimension : (p_i >= p_dimension ? p_i - p_dimension : p_i);
     }
 
+    //####################################################################################################
+    // Get the index of the nth neighbor to the current pixel. Takes periodic boundary conditions into
+    // account.
+    //
+    // Parameters:
+    // - p_ij: The linear index of the current pixel.
+    // - p_n: The direction index (0: right, 1: up, 2: left, 3: down).
+    // - m_width: The width of the grid.
+    // - m_height: The height of the grid.
+    //
+    // Returns the linear index of the nth neighboring pixel.
+    //####################################################################################################
     inline int neighbor(const int p_ij, const int p_n, const int m_width, const int m_height) {
+        // pixel offsets: right, up*, left, down*
+        // * positive y axis points up, computer graphics is stupid.
         const int di[4] = {1, 0, -1, 0};
         const int dj[4] = {0, 1, 0, -1};
         const int i = p_ij%m_width + di[p_n];
