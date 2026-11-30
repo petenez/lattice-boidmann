@@ -47,6 +47,7 @@ private:
     std::vector<float> m_u_out;
     std::vector<float> m_v_out;
     Flag m_flag_output_requested;
+    Flag m_flag_output_in_progress;
     Flag m_flag_output_ready;
     Flag m_flag_input_available;
     Flag m_flag_pause_requested;

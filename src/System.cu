@@ -87,63 +87,6 @@ namespace {
     }
 
     //########################################################################################################
-    // Updates the output arrays (density and velocity) for each cell.
-    //
-    // Parameters:
-    //   p_width: The width of the cell grid.
-    //   p_size: The linear size of the velocity distribution.
-    //   p_state: The state array containing the velocity distributions.
-    //   p_d: The output per-cell mean density.
-    //   p_u: The output per-cell mean velocity x-component.
-    //   p_v: The output per-cell mean velocity y-component.
-    //########################################################################################################
-    __global__ void k_update_output(
-        const int p_width,
-        const int p_size,
-        float* p_state,
-        float* p_d,
-        float* p_u,
-        float* p_v
-    ) {
-        const int i = blockIdx.x;
-        const int j = blockIdx.y;
-        const int size_2 = p_size/2;
-        const int i_ = i + size_2;
-        const int j_ = j + size_2;
-        const int size_sq = p_size*p_size;
-        float sd = 0.0f;
-        float su = 0.0f;
-        float sv = 0.0f;
-        for (int kl = threadIdx.x; kl < size_sq; kl += blockDim.x) {
-            const int k = kl%p_size;
-            const int l = kl/p_size;
-            const int u = k - size_2;
-            const int v = l - size_2;
-            if (u*u + v*v < size_2*size_2) {
-                const int width_pad = p_width + 2*size_2;
-                const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
-                const float d = p_state[ijkl];
-                sd += d;
-                su += d*u;
-                sv += d*v;
-            }
-        }
-        using Reduce = cub::BlockReduce<float, 128>;
-        __shared__ Reduce::TempStorage temp;
-        const float d_sum = Reduce(temp).Sum(sd);
-        __syncthreads();
-        const float u_sum = Reduce(temp).Sum(su);
-        __syncthreads();
-        const float v_sum = Reduce(temp).Sum(sv);
-        if (threadIdx.x == 0) {
-            const int ij = p_width*j + i;
-            p_d[ij] = d_sum;
-            p_u[ij] = d_sum > 0.0f ? u_sum/d_sum : 0.0f;
-            p_v[ij] = d_sum > 0.0f ? v_sum/d_sum : 0.0f;
-        }
-    }
-
-    //########################################################################################################
     // Copies the wall data from the input array to the padded wall array.
     //
     // Parameters:
@@ -201,13 +144,13 @@ namespace {
     // - p_width: Width of the state array.
     // - p_size: Size of the velocity distribution.
     // - p_state: The state array.
-    // - p_d_mean: The output per-cell mean density.
+    // - p_d: The output per-cell mean density.
     //   p_u_mean: The output per-cell mean velocity x-component.
     //   p_v_mean: The output per-cell mean velocity y-component.
     //########################################################################################################
     template <int t_size>
     __device__ __forceinline__
-    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_d_mean, float& p_u_mean, float& p_v_mean) {
+    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_d, float& p_u_mean, float& p_v_mean) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -220,18 +163,18 @@ namespace {
         const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
         const float d = p_state[ijkl];
         const bool inside = u*u + v*v < size_2*size_2;
-        float s = inside ? d : 0.0f;
-        float su = inside ? d*u : 0.0f;
-        float sv = inside ? d*v : 0.0f;
-        s = reduce<t_size>().Sum(s);
+        float Sd = inside ? d : 0.0f;
+        float Su = inside ? d*u : 0.0f;
+        float Sv = inside ? d*v : 0.0f;
+        Sd = reduce<t_size>().Sum(Sd);
         __syncthreads();
-        su = reduce<t_size>().Sum(su);
+        Su = reduce<t_size>().Sum(Su);
         __syncthreads();
-        sv = reduce<t_size>().Sum(sv);
+        Sv = reduce<t_size>().Sum(Sv);
         if(threadIdx.x == 0 && threadIdx.y == 0) {
-            p_d_mean = s;
-            p_u_mean = s != 0.0f ? su/s : 0.0f;
-            p_v_mean = s != 0.0f ? sv/s : 0.0f;
+            p_d = Sd;
+            p_u_mean = Sd != 0.0f ? Su/Sd : 0.0f;
+            p_v_mean = Sd != 0.0f ? Sv/Sd : 0.0f;
         }
         __syncthreads();
     }
@@ -308,9 +251,21 @@ namespace {
     // - p_state: The state array.
     // - p_wall: The wall array.
     // - p_rngs: The array of random number generator states.
+    // - p_d_out: The output array for density.
+    // - p_u_out: The output array for mean velocity x-component.
+    // - p_v_out: The output array for mean velocity y-component.
     //########################################################################################################
     template <int t_size>
-    __global__ void k_interact(const int p_width, const int p_size, float* p_state, float* p_wall, curandStatePhilox4_32_10_t* p_rngs) {
+    __global__ void k_interact(
+        const int p_width,
+        const int p_size,
+        float* p_state,
+        float* p_wall,
+        curandStatePhilox4_32_10_t* p_rngs,
+        float* p_d_out,
+        float* p_u_out,
+        float* p_v_out
+    ) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -325,11 +280,18 @@ namespace {
         const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
 
         // compute local mass and mean velocity
-        __shared__ float m_mean;
+        __shared__ float d;
         __shared__ float u_mean;
         __shared__ float v_mean;
-        k_reduce_means<t_size>(p_width, p_size, p_state, m_mean, u_mean, v_mean);
-        if(m_mean == 0.0f) {
+        k_reduce_means<t_size>(p_width, p_size, p_state, d, u_mean, v_mean);
+        // update density and mean velocity output if requested
+        if(p_d_out != nullptr && k == 0 && l == 0) {
+            const int ij = p_width*j + i;
+            p_d_out[ij] = d;
+            p_u_out[ij] = u_mean;
+            p_v_out[ij] = v_mean;
+        }
+        if(d == 0.0f) {
             return;
         }
 
@@ -357,7 +319,7 @@ namespace {
         // u_src = (u_dst + (c_shrink - 1 - c_trans*(vel_goal/|u_mean| - 1))*u_mean - u_rand - u_wall)/c_shrink
         // u_src = (u_dst + c_temp*u_mean - u_rand - u_wall)/c_shrink
 
-        float d = 0.0f;
+        float d_ = 0.0f;
         if(u*u + v*v < size_2*size_2) {
             const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
             const float c_shrink = 0.75f;
@@ -370,17 +332,17 @@ namespace {
             const float v_wall = 0.5f*(p_wall[ij_ + (p_width + 2)] - p_wall[ij_ - (p_width + 2)]);
             const float u_src = (u + c_temp*u_mean - u_rand + u_wall)*_c_shrink;
             const float v_src = (v + c_temp*v_mean - v_rand + v_wall)*_c_shrink;
-            d = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
+            d_ = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
         }
         __syncthreads();
-        p_state[ijkl] = d;
+        p_state[ijkl] = d_;
 
         // normalize density to conserve mass (interpolation and capping result in loss)
-        const float m_prev = m_mean;
+        const float m_prev = d;
         __syncthreads();
-        k_reduce_means<t_size>(p_width, p_size, p_state, m_mean, u_mean, v_mean);
-        if(m_mean > 0.0f) {
-            p_state[ijkl] = (p_state[ijkl]/m_mean)*m_prev;
+        k_reduce_means<t_size>(p_width, p_size, p_state, d, u_mean, v_mean);
+        if(d > 0.0f) {
+            p_state[ijkl] = p_state[ijkl]/d*m_prev;
         }
         else {
             // all mass was lost --> set m_prev to zero velocity component
@@ -601,14 +563,11 @@ void System::set_walls(const std::vector<float>& p_wall) {
 // Updates the output arrays (density and velocity) from the device state arrays.
 //####################################################################################################
 void System::update_output() {
-    dim3 grid(m_width, m_height);
-    k_update_output<<<grid, 128>>>(m_width, m_size, m_state, m_d, m_u, m_v);
-    CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(m_u_out.data(), m_u, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(m_v_out.data(), m_v, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    m_flag_output_in_progress.unset();
     m_flag_output_ready.set();
-    m_flag_output_requested.unset();
 }
 
 //####################################################################################################
@@ -629,14 +588,22 @@ void System::update_walls() {
 // Wraps the interaction kernel call based on the velocity space size.
 //####################################################################################################
 void System::interact() {
+    if(m_flag_output_requested.is_set()) {
+        m_flag_output_requested.unset();
+        m_flag_output_in_progress.set();
+    }
+    const bool output = m_flag_output_in_progress.is_set();
+    float* d = output ? m_d : nullptr;
+    float* u = output ? m_u : nullptr;
+    float* v = output ? m_v : nullptr;
     dim3 grid(m_width, m_height);
     switch(m_size) {
         case 11: {
-            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs);
+            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs, d, u, v);
             break;
         }
         case 13: {
-            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs);
+            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs, d, u, v);
             break;
         }
         default:
@@ -665,9 +632,6 @@ void System::step() {
 void System::run() {
     try {
         while(!m_flag_stop_requested.is_set()) {
-            if(m_flag_output_requested.is_set()) {
-                update_output();
-            }
             if(m_flag_input_available.is_set()) {
                 update_walls();
             }
@@ -677,6 +641,9 @@ void System::run() {
             }
             step();
             CUDA_CHECK(cudaStreamSynchronize(0));
+            if(m_flag_output_in_progress.is_set()) {
+                update_output();
+            }
         }
     }
     catch(...) {
