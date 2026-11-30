@@ -12,7 +12,7 @@
 
 namespace {
     //####################################################################################################
-    // Wrap an index around the given dimension for periodic boundary conditions.
+    // Wraps an index around the given dimension for periodic boundary conditions.
     //
     // Parameters:
     // - p_i: The index to wrap.
@@ -25,7 +25,7 @@ namespace {
     }
 
     //####################################################################################################
-    // Get the index of the nth neighbor to the current pixel. Takes periodic boundary conditions into
+    // Gets the linear index of the nth neighbor to the current pixel. Takes periodic boundary conditions into
     // account.
     //
     // Parameters:
@@ -68,7 +68,7 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
 {}
 
 //########################################################################################################
-// Paint or wipe walls in the GUI.
+// Paints or wipes walls in the GUI.
 //
 // Parameters:
 // - p_is_draw: If true, draw walls; if false, erase walls.
@@ -117,7 +117,7 @@ bool GUI::paint_walls(const bool p_is_draw) {
 }
 
 //########################################################################################################
-// Reset all wall pixels to indeterminate state.
+// Resets all wall pixels to indeterminate state.
 //########################################################################################################
 void GUI::reset_walls() {
     #pragma omp parallel for
@@ -129,7 +129,7 @@ void GUI::reset_walls() {
 }
 
 //########################################################################################################
-// Check if all pixels are set as wall.
+// Checks if all pixels are set as wall.
 //
 // Returns:
 // - True if all pixels are set, false otherwise.
@@ -146,7 +146,7 @@ bool GUI::is_all_walls() {
 }
 
 //########################################################################################################
-// Set all pixels to 1.
+// Sets all pixels to 1.
 //########################################################################################################
 void GUI::set_all_walls() {
     #pragma omp parallel for
@@ -156,7 +156,7 @@ void GUI::set_all_walls() {
 }
 
 //########################################################################################################
-// Get the wall edge pixel indices.
+// Gets the wall edge pixel indices.
 //
 // Returns:
 // - A vector of the wall edge pixel indices.
@@ -192,7 +192,7 @@ std::vector<int> GUI::get_wall_edges() {
 }
 
 //########################################################################################################
-// Propagate and increment wall pixel values inward layer by layer.
+// Propagates and increments wall pixel values inward layer by layer.
 //########################################################################################################
 void GUI::propagate_walls() {
     // find wall edge pixels first
@@ -230,7 +230,7 @@ void GUI::propagate_walls() {
 }
 
 //########################################################################################################
-// Update wall pixels based on user input and send to the system. The wall pixel values form a Manhattan
+// Updates wall pixels based on user input and sends to the system. The wall pixel values form a Manhattan
 // distance map from non-wall pixels.
 //########################################################################################################
 void GUI::update_walls() {

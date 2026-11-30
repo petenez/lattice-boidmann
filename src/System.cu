@@ -10,7 +10,7 @@
 #include "System.h"
 
 namespace {
-    //####################################################################################################
+    //########################################################################################################
     // Checks the result of a CUDA operation and throws an exception if it failed.
     //
     // Parameters:
@@ -18,7 +18,7 @@ namespace {
     //   p_expression: The string representation of the CUDA expression.
     //   p_file: The file in which the CUDA expression is located.
     //   p_line: The line number of the CUDA expression.
-    //####################################################################################################
+    //########################################################################################################
     inline void cuda_check(cudaError_t p_error, const char* p_expression, const char* p_file, int p_line) {
         if(p_error != cudaSuccess) {
             throw std::runtime_error(
@@ -28,13 +28,13 @@ namespace {
         }
     }
 
-    //####################################################################################################
+    //########################################################################################################
     // Macro for checking the result of a CUDA operation.
-    //####################################################################################################
+    //########################################################################################################
     #define CUDA_CHECK(expression) \
     cuda_check((expression), #expression, __FILE__, __LINE__)
 
-    //####################################################################################################
+    //########################################################################################################
     // Initializes the state array with random values.
     //
     // Parameters:
@@ -42,7 +42,7 @@ namespace {
     //   p_size: The linear size of the velocity distribution.
     //   p_state: The state array to initialize.
     //   p_seed: The random seed.
-    //####################################################################################################
+    //########################################################################################################
     __global__ void k_initialize_state(const int p_width, const int p_size, float* p_state, unsigned long long p_seed) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -64,7 +64,7 @@ namespace {
         p_state[ijkl] = curand_uniform(&rng);
     }
 
-    //####################################################################################################
+    //########################################################################################################
     // Initializes the random number generators for each cell.
     //
     // Parameters:
@@ -72,7 +72,7 @@ namespace {
     //   p_height: The height of the cell grid.
     //   p_rngs: The array of random number generators to initialize.
     //   p_seed: The random seed.
-    //####################################################################################################
+    //########################################################################################################
     __global__ void k_initialize_rngs(
         const int p_width,
         const int p_height,
@@ -86,17 +86,17 @@ namespace {
         }
     }
 
-    //####################################################################################################
+    //########################################################################################################
     // Updates the output arrays (density and velocity) for each cell.
     //
     // Parameters:
     //   p_width: The width of the cell grid.
     //   p_size: The linear size of the velocity distribution.
     //   p_state: The state array containing the velocity distributions.
-    //   p_d: The output mean density.
-    //   p_u: The output mean velocity x-component.
-    //   p_v: The output mean velocity y-component.
-    //####################################################################################################
+    //   p_d: The output per-cell mean density.
+    //   p_u: The output per-cell mean velocity x-component.
+    //   p_v: The output per-cell mean velocity y-component.
+    //########################################################################################################
     __global__ void k_update_output(
         const int p_width,
         const int p_size,
@@ -143,6 +143,15 @@ namespace {
         }
     }
 
+    //########################################################################################################
+    // Copies the wall data from the input array to the padded wall array.
+    //
+    // Parameters:
+    //   p_width: The width of the wall array.
+    //   p_height: The height of the wall array.
+    //   p_wall_in: The input wall array.
+    //   p_wall: The output padded wall array.
+    //########################################################################################################
     __global__ void k_copy_wall(const int p_width, const int p_height, const float* p_wall_in, float* p_wall) {
         const int i = blockDim.x*blockIdx.x + threadIdx.x;
         const int j = blockDim.y*blockIdx.y + threadIdx.y;
@@ -152,6 +161,14 @@ namespace {
         p_wall[ij_] = p_wall_in[ij];
     }
 
+    //########################################################################################################
+    // Updates the periodic halo cells of the padded wall array.
+    //
+    // Parameters:
+    //   p_width: The width of the wall array.
+    //   p_height: The height of the wall array.
+    //   p_wall: The padded wall array.
+    //########################################################################################################
     __global__ void k_update_boundaries_wall(const int p_width, const int p_height, float* p_wall) {
         const int i = blockDim.x*blockIdx.x + threadIdx.x;
         const int j = blockDim.y*blockIdx.y + threadIdx.y;
@@ -171,12 +188,26 @@ namespace {
         }
     }
 
+    //########################################################################################################
+    // Block-wise reduction for computing means of the state array within a block.
+    //########################################################################################################
     template <int t_size>
     using reduce = cub::BlockReduce<float, t_size, cub::BLOCK_REDUCE_WARP_REDUCTIONS, t_size>;
 
+    //########################################################################################################
+    // Reduces the state array within a block to compute local mean density and velocity.
+    //
+    // Parameters:
+    // - p_width: Width of the state array.
+    // - p_size: Size of the velocity distribution.
+    // - p_state: The state array.
+    // - p_d_mean: The output per-cell mean density.
+    //   p_u_mean: The output per-cell mean velocity x-component.
+    //   p_v_mean: The output per-cell mean velocity y-component.
+    //########################################################################################################
     template <int t_size>
     __device__ __forceinline__
-    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_m_mean, float& p_u_mean, float& p_v_mean) {
+    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_d_mean, float& p_u_mean, float& p_v_mean) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -189,22 +220,36 @@ namespace {
         const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
         const float d = p_state[ijkl];
         const bool inside = u*u + v*v < size_2*size_2;
-        float m = inside ? d : 0.0f;
-        float mu = inside ? d*u : 0.0f;
-        float mv = inside ? d*v : 0.0f;
-        m = reduce<t_size>().Sum(m);
+        float s = inside ? d : 0.0f;
+        float su = inside ? d*u : 0.0f;
+        float sv = inside ? d*v : 0.0f;
+        s = reduce<t_size>().Sum(s);
         __syncthreads();
-        mu = reduce<t_size>().Sum(mu);
+        su = reduce<t_size>().Sum(su);
         __syncthreads();
-        mv = reduce<t_size>().Sum(mv);
+        sv = reduce<t_size>().Sum(sv);
         if(threadIdx.x == 0 && threadIdx.y == 0) {
-            p_m_mean = m;
-            p_u_mean = m != 0.0f ? mu/m : 0.0f;
-            p_v_mean = m != 0.0f ? mv/m : 0.0f;
+            p_d_mean = s;
+            p_u_mean = s != 0.0f ? su/s : 0.0f;
+            p_v_mean = s != 0.0f ? sv/s : 0.0f;
         }
         __syncthreads();
     }
 
+    //########################################################################################################
+    // Interpolates the velocity distribution using bilinear interpolation.
+    //
+    // Parameters:
+    // - p_width: Width of the state array.
+    // - p_size: Size of the velocity distribution.
+    // - p_state: The state array.
+    // - p_i_: The x-coordinate of the cell.
+    // - p_j_: The y-coordinate of the cell.
+    // - p_u: The velocity x-coordinate.
+    // - p_v: The velocity y-coordinate.
+    // Returns:
+    // - The interpolated density at the given velocity.
+    //########################################################################################################
     __device__ __forceinline__
     float k_interpolate(
         const int p_width,
@@ -244,6 +289,26 @@ namespace {
         return (1.0f - dx)*(1.0f - dy)*d00 + dx*(1.0f - dy)*d10 + (1.0f - dx)*dy*d01 + dx*dy*d11;
     }
 
+    //########################################################################################################
+    // Performs the interaction step for the simulation. Here, the boids
+    //   1. try to match their velocities with their peers within the cell (the velocity distribution is
+    //   shrunk down in velocity space about the mean velocity),
+    //   2. pursue the goal velocity (the velocity distribution is translated radially and proportionally
+    //   to the difference of the mean velocity from the goal velocity),
+    //   3. incorporate random perturbations (the velocity distribution is translated by a small random
+    // step in velocity),
+    //   4. steer away from the soft walls (the velocity distribution is translated in reverse gradient
+    //direction).
+    // The resulting distributions are capped and renormalized to retain the total mass. If all mass in a
+    // cell is lost, it is reassigned to zero velocity.
+    //
+    // Parameters:
+    // - p_width: Width of the state array.
+    // - p_size: Size of the velocity distribution.
+    // - p_state: The state array.
+    // - p_wall: The wall array.
+    // - p_rngs: The array of random number generator states.
+    //########################################################################################################
     template <int t_size>
     __global__ void k_interact(const int p_width, const int p_size, float* p_state, float* p_wall, curandStatePhilox4_32_10_t* p_rngs) {
         const int k = threadIdx.x;
@@ -318,13 +383,22 @@ namespace {
             p_state[ijkl] = (p_state[ijkl]/m_mean)*m_prev;
         }
         else {
-            // all mass (if any to begin with) was lost --> set m_prev to zero velocity component
+            // all mass was lost --> set m_prev to zero velocity component
             if(k == 0 && l == 0) {
                 p_state[ijkl + (p_size + 1)*size_2] = m_prev;
             }
         }
     }
 
+    //########################################################################################################
+    // Updates the periodic halo cells of the padded state array.
+    //
+    // Parameters:
+    //   p_width  - width of the state array
+    //   p_height - height of the state array
+    //   p_size   - size of the velocity space
+    //   p_state  - pointer to the state array
+    //########################################################################################################
     __global__ void k_update_boundaries(const int p_width, const int p_height, const int p_size, float* p_state) {
         const int i = blockIdx.x;
         const int j = blockIdx.y;
@@ -356,6 +430,16 @@ namespace {
         }
     }
 
+    //########################################################################################################
+    // Performs the transport step for the simulation. Density is transported to neighboring cells based
+    // on the corresponding discrete velocities.
+    //
+    // Parameters:
+    //   p_width  - Width of the state array.
+    //   p_size   - Size of the velocity space.
+    //   p_state  - The current state array.
+    //   p_state_ - The updated state array.
+    //########################################################################################################
     __global__ void k_transport(const int p_width, const int p_size, float* p_state, float* p_state_) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -379,6 +463,14 @@ namespace {
     }
 }   // namespace
 
+//########################################################################################################
+// Constructor for the System class. Initializes the simulation state and allocates device memory.
+//
+// Parameters:
+//   p_width  - Width of the simulation grid.
+//   p_height - Height of the simulation grid.
+//   p_size   - Size of the velocity space. Must be odd.
+//########################################################################################################
 System::System(const int p_width, const int p_height, const int p_size)
     :
     m_width(p_width),
@@ -433,38 +525,81 @@ System::System(const int p_width, const int p_height, const int p_size)
     }
 }
 
+//####################################################################################################
+// Gets the flag indicating whether output is requested.
+//
+// Returns the flag indicating whether output is requested.
+//####################################################################################################
 Flag& System::get_flag_output_requested() {
     return m_flag_output_requested;
 }
 
+//####################################################################################################
+// Gets the flag indicating whether output is ready.
+//
+// Returns the flag indicating whether output is ready.
+//####################################################################################################
 Flag& System::get_flag_output_ready() {
     return m_flag_output_ready;
 }
 
+//####################################################################################################
+// Gets the flag indicating whether input is available.
+//
+// Returns the flag indicating whether input is available.
+//####################################################################################################
 Flag& System::get_flag_input_available() {
     return m_flag_input_available;
 }
 
+//####################################################################################################
+// Gets the flag indicating whether pause is requested.
+//
+// Returns the flag indicating whether pause is requested.
+//####################################################################################################
 Flag& System::get_flag_pause_requested() {
     return m_flag_pause_requested;
 }
 
+//####################################################################################################
+// Gets the flag indicating whether stop is requested.
+//
+// Returns the flag indicating whether stop is requested.
+//####################################################################################################
 Flag& System::get_flag_stop_requested() {
     return m_flag_stop_requested;
 }
 
+//####################################################################################################
+// Gets the density output.
+//
+// Returns the density output.
+//####################################################################################################
 const std::vector<float>& System::get_density() const {
     return m_d_out;
 }
 
+//####################################################################################################
+// Gets the velocity output (u and v components).
+//
+// Returns a pair of vectors containing the u and v velocity components.
+//####################################################################################################
 std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv() const {
     return {m_u_out, m_v_out};
 }
 
+//####################################################################################################
+// Sets the wall input.
+//
+// p_wall: A vector containing the wall input data.
+//####################################################################################################
 void System::set_walls(const std::vector<float>& p_wall) {
     CUDA_CHECK(cudaMemcpy(m_wall_in, p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
 }
 
+//####################################################################################################
+// Updates the output arrays (density and velocity) from the device state arrays.
+//####################################################################################################
 void System::update_output() {
     dim3 grid(m_width, m_height);
     k_update_output<<<grid, 128>>>(m_width, m_size, m_state, m_d, m_u, m_v);
@@ -476,6 +611,9 @@ void System::update_output() {
     m_flag_output_requested.unset();
 }
 
+//####################################################################################################
+// Updates the wall array on the device from the host input array.
+//####################################################################################################
 void System::update_walls() {
     const int block_size = 32;
     dim3 block(block_size, block_size);
@@ -487,6 +625,9 @@ void System::update_walls() {
     m_flag_input_available.unset();
 }
 
+//####################################################################################################
+// Wraps the interaction kernel call based on the velocity space size.
+//####################################################################################################
 void System::interact() {
     dim3 grid(m_width, m_height);
     switch(m_size) {
@@ -504,6 +645,9 @@ void System::interact() {
     CUDA_CHECK(cudaGetLastError());
 }
 
+//####################################################################################################
+// Advances the simulation by one step (interaction + transport).
+//####################################################################################################
 void System::step() {
     interact();
     dim3 grid(m_width, m_height);
@@ -515,6 +659,9 @@ void System::step() {
     std::swap(m_state, m_state_);
 }
 
+//####################################################################################################
+// Runs the simulation loop until a stop is requested. Handles input, output, and pause requests.
+//####################################################################################################
 void System::run() {
     try {
         while(!m_flag_stop_requested.is_set()) {
@@ -540,6 +687,9 @@ void System::run() {
     m_flag_input_available.unset();
 }
 
+//####################################################################################################
+// Frees the device memory allocated for the simulation.
+//####################################################################################################
 void System::free_device_memory() noexcept {
     const auto release = [](auto& p_pointer, const char* p_name) {
         if(p_pointer != nullptr) {
@@ -564,6 +714,9 @@ void System::free_device_memory() noexcept {
     release(m_state, "m_state");
 }
 
+//####################################################################################################
+// Destructor for the System class. Frees device memory.
+//####################################################################################################
 System::~System() noexcept {
     free_device_memory();
 }
