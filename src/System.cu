@@ -252,9 +252,9 @@ namespace {
     // - p_state: The state array.
     // - p_wall: The wall array.
     // - p_rngs: The array of random number generator states.
-    // - p_d_out: The output array for density.
-    // - p_u_out: The output array for mean velocity x-component.
-    // - p_v_out: The output array for mean velocity y-component.
+    // - p_d_out: The output array for density. Nullptr if not requested.
+    // - p_u_out: The output array for mean velocity x-component. Nullptr if not requested.
+    // - p_v_out: The output array for mean velocity y-component. Nullptr if not requested.
     //########################################################################################################
     template <int t_size>
     __global__ void k_interact(
@@ -347,7 +347,7 @@ namespace {
             p_state[ijkl] = p_state[ijkl]/m*prev_m;
         }
         else {
-            // all mass was lost --> set prev to zero velocity component
+            // all mass was lost --> set prev_m to zero velocity component
             if(k == 0 && l == 0) {
                 p_state[ijkl + (p_size + 1)*size_2] = prev_m;
             }
