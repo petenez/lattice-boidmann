@@ -138,19 +138,19 @@ namespace {
     using reduce = cub::BlockReduce<float, t_size, cub::BLOCK_REDUCE_WARP_REDUCTIONS, t_size>;
 
     //########################################################################################################
-    // Reduces the state array within a block to compute local mean density and velocity.
+    // Reduces the state array within a block to compute local mass and mean velocity.
     //
     // Parameters:
     // - p_width: Width of the state array.
     // - p_size: Size of the velocity distribution.
     // - p_state: The state array.
-    // - p_d: The output per-cell mean density.
+    // - p_m: The output per-cell mass.
     //   p_u_mean: The output per-cell mean velocity x-component.
     //   p_v_mean: The output per-cell mean velocity y-component.
     //########################################################################################################
     template <int t_size>
     __device__ __forceinline__
-    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_d, float& p_u_mean, float& p_v_mean) {
+    void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_m, float& p_u_mean, float& p_v_mean) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
         const int size_2 = p_size/2;
@@ -172,7 +172,7 @@ namespace {
         __syncthreads();
         Sv = reduce<t_size>().Sum(Sv);
         if(threadIdx.x == 0 && threadIdx.y == 0) {
-            p_d = Sd;
+            p_m = Sd;
             p_u_mean = Sd != 0.0f ? Su/Sd : 0.0f;
             p_v_mean = Sd != 0.0f ? Sv/Sd : 0.0f;
         }
@@ -243,7 +243,8 @@ namespace {
     //   4. steer away from the soft walls (the velocity distribution is translated in reverse gradient
     //direction).
     // The resulting distributions are capped and renormalized to retain the total mass. If all mass in a
-    // cell is lost, it is reassigned to zero velocity.
+    // cell is lost, it is reassigned to zero velocity. If requested, the output density and velocity arrays
+    // are updated before changes are applied to the state array.
     //
     // Parameters:
     // - p_width: Width of the state array.
@@ -280,18 +281,18 @@ namespace {
         const int ijkl = size_sq*(width_pad*j_ + i_) + p_size*l + k;
 
         // compute local mass and mean velocity
-        __shared__ float d;
+        __shared__ float m;
         __shared__ float u_mean;
         __shared__ float v_mean;
-        k_reduce_means<t_size>(p_width, p_size, p_state, d, u_mean, v_mean);
+        k_reduce_means<t_size>(p_width, p_size, p_state, m, u_mean, v_mean);
         // update density and mean velocity output if requested
         if(p_d_out != nullptr && k == 0 && l == 0) {
             const int ij = p_width*j + i;
-            p_d_out[ij] = d;
+            p_d_out[ij] = m;
             p_u_out[ij] = u_mean;
             p_v_out[ij] = v_mean;
         }
-        if(d == 0.0f) {
+        if(m == 0.0f) {
             return;
         }
 
@@ -315,11 +316,12 @@ namespace {
         //   - translate by random step
         //   - translate by wall gradient
         
-        // u_dst = c_shrink*(u_src - u_mean) + u_mean + c_trans*(vel_goal/|u_mean| - 1)*u_mean + u_rand + u_wall
+        // known destination velocity = [shrink] + [translate] + [random] + [wall], solve for unknown source velocity:
+        // u_dst = [c_shrink*(u_src - u_mean) + u_mean] + [c_trans*(vel_goal/|u_mean| - 1)*u_mean] + [u_rand] + [u_wall]
         // u_src = (u_dst + (c_shrink - 1 - c_trans*(vel_goal/|u_mean| - 1))*u_mean - u_rand - u_wall)/c_shrink
         // u_src = (u_dst + c_temp*u_mean - u_rand - u_wall)/c_shrink
 
-        float d_ = 0.0f;
+        float d = 0.0f;
         if(u*u + v*v < size_2*size_2) {
             const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
             const float c_shrink = 0.75f;
@@ -332,22 +334,22 @@ namespace {
             const float v_wall = 0.5f*(p_wall[ij_ + (p_width + 2)] - p_wall[ij_ - (p_width + 2)]);
             const float u_src = (u + c_temp*u_mean - u_rand + u_wall)*_c_shrink;
             const float v_src = (v + c_temp*v_mean - v_rand + v_wall)*_c_shrink;
-            d_ = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
+            d = k_interpolate(p_width, p_size, p_state, i_, j_, u_src, v_src);
         }
         __syncthreads();
-        p_state[ijkl] = d_;
+        p_state[ijkl] = d;
 
         // normalize density to conserve mass (interpolation and capping result in loss)
-        const float m_prev = d;
+        const float prev_m = m;
         __syncthreads();
-        k_reduce_means<t_size>(p_width, p_size, p_state, d, u_mean, v_mean);
-        if(d > 0.0f) {
-            p_state[ijkl] = p_state[ijkl]/d*m_prev;
+        k_reduce_means<t_size>(p_width, p_size, p_state, m, u_mean, v_mean);
+        if(m > 0.0f) {
+            p_state[ijkl] = p_state[ijkl]/m*prev_m;
         }
         else {
-            // all mass was lost --> set m_prev to zero velocity component
+            // all mass was lost --> set prev to zero velocity component
             if(k == 0 && l == 0) {
-                p_state[ijkl + (p_size + 1)*size_2] = m_prev;
+                p_state[ijkl + (p_size + 1)*size_2] = prev_m;
             }
         }
     }
@@ -560,7 +562,7 @@ void System::set_walls(const std::vector<float>& p_wall) {
 }
 
 //####################################################################################################
-// Updates the output arrays (density and velocity) from the device state arrays.
+// Copies the density and velocity output from the device to the host, and updates the related flags.
 //####################################################################################################
 void System::update_output() {
     CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
@@ -585,7 +587,8 @@ void System::update_walls() {
 }
 
 //####################################################################################################
-// Wraps the interaction kernel call based on the velocity space size.
+// Wraps the interaction kernel call based on the velocity space size. Passes the related pointers
+// when output is requested.
 //####################################################################################################
 void System::interact() {
     if(m_flag_output_requested.is_set()) {
