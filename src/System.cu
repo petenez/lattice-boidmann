@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <limits>
+#include <thread>
+#include <chrono>
 
 #include "System.h"
 
@@ -33,6 +36,23 @@ namespace {
     //########################################################################################################
     #define CUDA_CHECK(expression) \
     cuda_check((expression), #expression, __FILE__, __LINE__)
+
+    //########################################################################################################
+    // Allocates zero-initialized device memory for p_count elements of type T.
+    //
+    // Parameters:
+    //   p_num: The number of elements to allocate.
+    // Returns:
+    //   A dev_ptr<T> pointing to the allocated device memory.
+    //########################################################################################################
+    template <typename T>
+    dev_ptr<T> device_alloc(const size_t p_num) {
+        void* pointer = nullptr;
+        CUDA_CHECK(cudaMalloc(&pointer, p_num*sizeof(T)));
+        dev_ptr<T> result(static_cast<T*>(pointer));
+        CUDA_CHECK(cudaMemset(pointer, 0, p_num*sizeof(T)));
+        return result;
+    }
 
     //########################################################################################################
     // Initializes the state array with random values.
@@ -447,46 +467,47 @@ System::System(const int p_width, const int p_height, const int p_size)
     if(p_size%2 == 0) {
         throw std::invalid_argument("System::System: p_size must be odd.");
     }
+    if(p_width < 1 || p_height < 1 || p_size < 1) {
+        throw std::invalid_argument("System::System: dimensions must be positive.");
+    }
+    if(p_height > 65535) {
+        throw std::invalid_argument("System::System: p_height too large for CUDA grid dimension.");
+    }
+    const long long state_size_64 = static_cast<long long>(p_width + p_size/2*2)*(p_height + p_size/2*2)*p_size*p_size;
+    if(state_size_64 > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("System::System: dimensions too large for 32-bit state indexing.");
+    }
 
     const int size_sq = m_size*m_size;
     // padded dimensions
     const int width_pad = m_width + m_size/2*2;
     const int height_pad = m_height + m_size/2*2;
 
-    try {
-        CUDA_CHECK(cudaMalloc(&m_state, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_state_, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_wall, (m_width + 2)*(m_height + 2)*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_wall_in, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_d, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_u, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_v, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&m_rngs, m_width*m_height*sizeof(curandStatePhilox4_32_10_t)));
+    const int num_cells = m_width*m_height;
+    const int state_size = width_pad*height_pad*size_sq;
+    m_state = device_alloc<float>(state_size);
+    m_state_ = device_alloc<float>(state_size);
+    m_wall = device_alloc<float>((m_width + 2)*(m_height + 2));
+    m_wall_in = device_alloc<float>(num_cells);
+    m_d = device_alloc<float>(num_cells);
+    m_u = device_alloc<float>(num_cells);
+    m_v = device_alloc<float>(num_cells);
+    m_rngs = device_alloc<curandStatePhilox4_32_10_t>(num_cells);
 
-        CUDA_CHECK(cudaMemset(m_state, 0, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_state_, 0, width_pad*height_pad*size_sq*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_wall, 0, (m_width + 2)*(m_height + 2)*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_wall_in, 0, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_d, 0, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_u, 0, m_width*m_height*sizeof(float)));
-        CUDA_CHECK(cudaMemset(m_v, 0, m_width*m_height*sizeof(float)));
+    dim3 grid(m_width, m_height);
+    dim3 block(m_size, m_size);
+    std::random_device rd;
+    unsigned long long seed = rd();
 
-        dim3 grid(m_width, m_height);
-        dim3 block(m_size, m_size);
-        std::random_device rd;
-        unsigned long long seed = rd();
+    k_initialize_state<<<grid, block>>>(m_width, m_size, m_state.get(), seed);
+    CUDA_CHECK(cudaGetLastError());
 
-        k_initialize_state<<<grid, block>>>(m_width, m_size, m_state, seed);
-        CUDA_CHECK(cudaGetLastError());
-        const int threads = 256;
-        dim3 grid_rng((m_width*m_height + threads - 1)/threads);
-        k_initialize_rngs<<<grid_rng, threads>>>(m_width, m_height, m_rngs, seed);
-        CUDA_CHECK(cudaGetLastError());
-        CUDA_CHECK(cudaStreamSynchronize(0));
-    } catch(...) {
-        free_device_memory();
-        throw;
-    }
+    const int threads = 256;
+    dim3 grid_rng((m_width*m_height + threads - 1)/threads);
+    k_initialize_rngs<<<grid_rng, threads>>>(m_width, m_height, m_rngs.get(), seed);
+    CUDA_CHECK(cudaGetLastError());
+
+    CUDA_CHECK(cudaStreamSynchronize(0));
 }
 
 //####################################################################################################
@@ -558,16 +579,16 @@ std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv()
 // p_wall: A vector containing the wall input data.
 //####################################################################################################
 void System::set_walls(const std::vector<float>& p_wall) {
-    CUDA_CHECK(cudaMemcpy(m_wall_in, p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(m_wall_in.get(), p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
 }
 
 //####################################################################################################
 // Copies the density and velocity output from the device to the host, and updates the related flags.
 //####################################################################################################
 void System::update_output() {
-    CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(m_u_out.data(), m_u, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(m_v_out.data(), m_v, m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_u_out.data(), m_u.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_v_out.data(), m_v.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     m_flag_output_in_progress.unset();
     m_flag_output_ready.set();
 }
@@ -579,9 +600,9 @@ void System::update_walls() {
     const int block_size = 32;
     dim3 block(block_size, block_size);
     dim3 grid((m_width + block_size - 1)/block_size, (m_height + block_size - 1)/block_size);
-    k_copy_wall<<<grid, block>>>(m_width, m_height, m_wall_in, m_wall);
+    k_copy_wall<<<grid, block>>>(m_width, m_height, m_wall_in.get(), m_wall.get());
     CUDA_CHECK(cudaGetLastError());
-    k_update_boundaries_wall<<<grid, block>>>(m_width, m_height, m_wall);
+    k_update_boundaries_wall<<<grid, block>>>(m_width, m_height, m_wall.get());
     CUDA_CHECK(cudaGetLastError());
     m_flag_input_available.unset();
 }
@@ -596,17 +617,17 @@ void System::interact() {
         m_flag_output_in_progress.set();
     }
     const bool output = m_flag_output_in_progress.is_set();
-    float* d = output ? m_d : nullptr;
-    float* u = output ? m_u : nullptr;
-    float* v = output ? m_v : nullptr;
+    float* d = output ? m_d.get() : nullptr;
+    float* u = output ? m_u.get() : nullptr;
+    float* v = output ? m_v.get() : nullptr;
     dim3 grid(m_width, m_height);
     switch(m_size) {
         case 11: {
-            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state, m_wall, m_rngs, d, u, v);
+            k_interact<11><<<grid, dim3(11, 11)>>>(m_width, m_size, m_state.get(), m_wall.get(), m_rngs.get(), d, u, v);
             break;
         }
         case 13: {
-            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state, m_wall, m_rngs, d, u, v);
+            k_interact<13><<<grid, dim3(13, 13)>>>(m_width, m_size, m_state.get(), m_wall.get(), m_rngs.get(), d, u, v);
             break;
         }
         default:
@@ -622,9 +643,9 @@ void System::step() {
     interact();
     dim3 grid(m_width, m_height);
     dim3 block(m_size, m_size);
-    k_update_boundaries<<<grid, block>>>(m_width, m_height, m_size, m_state);
+    k_update_boundaries<<<grid, block>>>(m_width, m_height, m_size, m_state.get());
     CUDA_CHECK(cudaGetLastError());
-    k_transport<<<grid, block>>>(m_width, m_size, m_state, m_state_);
+    k_transport<<<grid, block>>>(m_width, m_size, m_state.get(), m_state_.get());
     CUDA_CHECK(cudaGetLastError());
     std::swap(m_state, m_state_);
 }
@@ -658,35 +679,14 @@ void System::run() {
 }
 
 //####################################################################################################
-// Frees the device memory allocated for the simulation.
+// Deleter for device memory allocated with cudaMalloc.
+//
+// Parameters:
+//   p_pointer: Pointer to the device memory to be freed.
 //####################################################################################################
-void System::free_device_memory() noexcept {
-    const auto release = [](auto& p_pointer, const char* p_name) {
-        if(p_pointer != nullptr) {
-            const cudaError_t error = cudaFree(p_pointer);
-            if(error != cudaSuccess) {
-                std::fprintf(
-                    stderr, "cudaFree(%s): %s\n",
-                    p_name, cudaGetErrorString(error)
-                );
-            }
-            p_pointer = nullptr;
-        }
-    };
-
-    release(m_rngs, "m_rngs");
-    release(m_v, "m_v");
-    release(m_u, "m_u");
-    release(m_d, "m_d");
-    release(m_wall, "m_wall");
-    release(m_wall_in, "m_wall_in");
-    release(m_state_, "m_state_");
-    release(m_state, "m_state");
-}
-
-//####################################################################################################
-// Destructor for the System class. Frees device memory.
-//####################################################################################################
-System::~System() noexcept {
-    free_device_memory();
+void dev_deleter::operator()(void* p_pointer) const noexcept {
+    const cudaError_t error = cudaFree(p_pointer);
+    if(error != cudaSuccess) {
+        std::fprintf(stderr, "cudaFree: %s\n", cudaGetErrorString(error));
+    }
 }

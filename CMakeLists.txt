@@ -9,7 +9,6 @@ find_package(CUDAToolkit REQUIRED)
 add_executable(LBM
     src/main.cpp
     src/GUI.cpp
-    src/Flag.cpp
     src/System.cu
 )
 
