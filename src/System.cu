@@ -9,6 +9,7 @@
 #include <limits>
 #include <thread>
 #include <chrono>
+#include <algorithm>
 
 #include "System.h"
 
@@ -38,7 +39,7 @@ namespace {
     cuda_check((expression), #expression, __FILE__, __LINE__)
 
     //########################################################################################################
-    // Allocates zero-initialized device memory for p_count elements of type T.
+    // Allocates zero-initialized device memory for p_num elements of type T.
     //
     // Parameters:
     //   p_num: The number of elements to allocate.
@@ -103,51 +104,6 @@ namespace {
         const int size = p_width*p_height;
         if (ij < size) {
             curand_init(p_seed, ij, 0, &p_rngs[ij]);
-        }
-    }
-
-    //########################################################################################################
-    // Copies the wall data from the input array to the padded wall array.
-    //
-    // Parameters:
-    //   p_width: The width of the wall array.
-    //   p_height: The height of the wall array.
-    //   p_wall_in: The input wall array.
-    //   p_wall: The output padded wall array.
-    //########################################################################################################
-    __global__ void k_copy_wall(const int p_width, const int p_height, const float* p_wall_in, float* p_wall) {
-        const int i = blockDim.x*blockIdx.x + threadIdx.x;
-        const int j = blockDim.y*blockIdx.y + threadIdx.y;
-        if(i >= p_width || j >= p_height) return;
-        const int ij = p_width*j + i;
-        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
-        p_wall[ij_] = p_wall_in[ij];
-    }
-
-    //########################################################################################################
-    // Updates the periodic halo cells of the padded wall array.
-    //
-    // Parameters:
-    //   p_width: The width of the wall array.
-    //   p_height: The height of the wall array.
-    //   p_wall: The padded wall array.
-    //########################################################################################################
-    __global__ void k_update_boundaries_wall(const int p_width, const int p_height, float* p_wall) {
-        const int i = blockDim.x*blockIdx.x + threadIdx.x;
-        const int j = blockDim.y*blockIdx.y + threadIdx.y;
-        if(i >= p_width || j >= p_height) return;
-        const int ij_ = (p_width + 2)*(j + 1) + (i + 1);
-        if(i == 0) {
-            p_wall[ij_ + p_width] = p_wall[ij_];
-        }
-        else if(i == p_width - 1) {
-            p_wall[ij_ - p_width] = p_wall[ij_];
-        }
-        if(j == 0) {
-            p_wall[ij_ + (p_width + 2)*p_height] = p_wall[ij_];
-        }
-        else if(j == p_height - 1) {
-            p_wall[ij_ - (p_width + 2)*p_height] = p_wall[ij_];
         }
     }
 
@@ -465,14 +421,14 @@ System::System(const int p_width, const int p_height, const int p_size)
         throw std::invalid_argument("System::System: p_size must be odd.");
     }
     if(p_width < 1 || p_height < 1 || p_size < 1) {
-        throw std::invalid_argument("System::System: dimensions must be positive.");
+        throw std::invalid_argument("System::System: Dimensions must be positive.");
     }
     if(p_height > 65535) {
         throw std::invalid_argument("System::System: p_height too large for CUDA grid dimension.");
     }
     const long long state_size_64 = static_cast<long long>(p_width + p_size/2*2)*(p_height + p_size/2*2)*p_size*p_size;
     if(state_size_64 > std::numeric_limits<int>::max()) {
-        throw std::invalid_argument("System::System: dimensions too large for 32-bit state indexing.");
+        throw std::invalid_argument("System::System: Dimensions too large for 32-bit state indexing.");
     }
 
     const int size_sq = m_size*m_size;
@@ -485,7 +441,6 @@ System::System(const int p_width, const int p_height, const int p_size)
     m_state = device_alloc<float>(state_size);
     m_state_ = device_alloc<float>(state_size);
     m_wall = device_alloc<float>((m_width + 2)*(m_height + 2));
-    m_wall_in = device_alloc<float>(num_cells);
     m_d = device_alloc<float>(num_cells);
     m_u = device_alloc<float>(num_cells);
     m_v = device_alloc<float>(num_cells);
@@ -493,6 +448,7 @@ System::System(const int p_width, const int p_height, const int p_size)
     m_d_out.resize(num_cells);
     m_u_out.resize(num_cells);
     m_v_out.resize(num_cells);
+    m_wall_padded.assign((m_width + 2)*(m_height + 2), 0.0f);
 
     dim3 grid(m_width, m_height);
     dim3 block(m_size, m_size);
@@ -578,17 +534,31 @@ std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv()
 }
 
 //####################################################################################################
-// Sets the wall input and notifies the simulation that new wall data is available.
+// Sets the wall input. The data is padded with a periodic halo on the host and staged for upload,
+// which the simulation thread performs before its next step. Never waits for the simulation.
 //
-// p_wall: A vector containing the wall input data.
+// Parameters:
+//   p_wall: A vector containing the wall input data (width*height values).
 //####################################################################################################
 void System::set_walls(const std::vector<float>& p_wall) {
-    m_flag_input_available.wait_unset();    // wait until the simulation has consumed the previous upload
-    CUDA_CHECK(cudaMemcpy(m_wall_in.get(), p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
-    m_flag_input_available.set();
-    if(m_stopping) {
-        m_flag_input_available.unset();     // simulation shutting down --> won't consume --> leave no pending flag
+    if(p_wall.size() != static_cast<size_t>(m_width)*m_height) {
+        throw std::invalid_argument("System::set_walls: Wall data size does not match the grid size.");
     }
+    const size_t stride = static_cast<size_t>(m_width) + 2;
+    std::lock_guard<std::mutex> lock(m_wall_mutex);
+    // benefit of parallelization negligible
+    for(int j = 0; j < m_height; ++j) {
+        const float* row_in = &p_wall[static_cast<size_t>(m_width)*j];
+        float* row_out = &m_wall_padded[stride*(j + 1)];
+        std::copy_n(row_in, m_width, row_out + 1);
+        row_out[0] = row_in[m_width - 1];           // left halo: wrapped from the rightmost cell
+        row_out[m_width + 1] = row_in[0];           // right halo: wrapped from the leftmost cell
+    }
+    // top halo row: wrapped from the last row; bottom halo row: wrapped from the first row
+    // halo corners are not used for anything
+    std::copy_n(&m_wall_padded[stride*m_height + 1], m_width, &m_wall_padded[1]);
+    std::copy_n(&m_wall_padded[stride + 1], m_width, &m_wall_padded[stride*(m_height + 1) + 1]);
+    m_wall_changed = true;
 }
 
 //####################################################################################################
@@ -602,17 +572,12 @@ void System::update_output() {
 }
 
 //####################################################################################################
-// Updates the wall array on the device from the host input array.
+// Uploads the staged padded wall array to the device.
 //####################################################################################################
 void System::update_walls() {
-    const int block_size = 32;
-    dim3 block(block_size, block_size);
-    dim3 grid((m_width + block_size - 1)/block_size, (m_height + block_size - 1)/block_size);
-    k_copy_wall<<<grid, block>>>(m_width, m_height, m_wall_in.get(), m_wall.get());
-    CUDA_CHECK(cudaGetLastError());
-    k_update_boundaries_wall<<<grid, block>>>(m_width, m_height, m_wall.get());
-    CUDA_CHECK(cudaGetLastError());
-    m_flag_input_available.unset();
+    std::lock_guard<std::mutex> lock(m_wall_mutex);
+    CUDA_CHECK(cudaMemcpy(m_wall.get(), m_wall_padded.data(), m_wall_padded.size()*sizeof(float), cudaMemcpyHostToDevice));
+    m_wall_changed = false;
 }
 
 //####################################################################################################
@@ -637,7 +602,7 @@ void System::interact() {
             break;
         }
         default:
-            throw std::invalid_argument("System::interact: unsupported velocity space size.");
+            throw std::invalid_argument("System::interact: Unsupported velocity space size.");
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -662,7 +627,7 @@ void System::step() {
 void System::run() {
     try {
         while(!m_stopping) {
-            if(m_flag_input_available.is_set()) {
+            if(m_wall_changed) {
                 update_walls();
             }
             if(m_paused) {
@@ -678,10 +643,8 @@ void System::run() {
     }
     catch(...) {
         m_stopping = true;
-        m_flag_input_available.unset();
         throw;
     }
-    m_flag_input_available.unset();
 }
 
 //####################################################################################################

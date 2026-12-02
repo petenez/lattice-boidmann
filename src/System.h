@@ -5,8 +5,7 @@
 #include <utility>
 #include <memory>
 #include <atomic>
-
-#include "Flag.h"
+#include <mutex>
 
 //########################################################################################################
 // Forward declaration for the cuRAND state structure used for random number generation on the GPU.
@@ -68,9 +67,8 @@ private:
     const int m_height;
     const int m_size;
     dev_ptr<float> m_state;
-    dev_ptr<float> m_state_;
+    dev_ptr<float> m_state_;    // auxiliary state buffer
     dev_ptr<float> m_wall;
-    dev_ptr<float> m_wall_in;
     dev_ptr<float> m_d;
     dev_ptr<float> m_u;
     dev_ptr<float> m_v;
@@ -78,10 +76,12 @@ private:
     std::vector<float> m_d_out;
     std::vector<float> m_u_out;
     std::vector<float> m_v_out;
-    Flag m_flag_input_available;
+    std::vector<float> m_wall_padded;   // wall data with a periodic halo
     std::atomic<Output_state> m_output_state{Output_state::Idle};
     std::atomic<bool> m_stopping{false};
     std::atomic<bool> m_paused{false};
+    std::atomic<bool> m_wall_changed{false};
+    std::mutex m_wall_mutex;            // guards m_wall_padded
 
     void update_output();
     void update_walls();
