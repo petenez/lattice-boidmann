@@ -459,10 +459,7 @@ System::System(const int p_width, const int p_height, const int p_size)
     :
     m_width(p_width),
     m_height(p_height),
-    m_size(p_size),
-    m_d_out(m_width*m_height),
-    m_u_out(m_width*m_height),
-    m_v_out(m_width*m_height)
+    m_size(p_size)
 {
     if(p_size%2 == 0) {
         throw std::invalid_argument("System::System: p_size must be odd.");
@@ -493,6 +490,9 @@ System::System(const int p_width, const int p_height, const int p_size)
     m_u = device_alloc<float>(num_cells);
     m_v = device_alloc<float>(num_cells);
     m_rngs = device_alloc<curandStatePhilox4_32_10_t>(num_cells);
+    m_d_out.resize(num_cells);
+    m_u_out.resize(num_cells);
+    m_v_out.resize(num_cells);
 
     dim3 grid(m_width, m_height);
     dim3 block(m_size, m_size);
@@ -511,48 +511,52 @@ System::System(const int p_width, const int p_height, const int p_size)
 }
 
 //####################################################################################################
-// Gets the flag indicating whether output is requested.
-//
-// Returns the flag indicating whether output is requested.
+// Requests to pause the simulation.
 //####################################################################################################
-Flag& System::get_flag_output_requested() {
-    return m_flag_output_requested;
+void System::pause() {
+    m_paused = true;
 }
 
 //####################################################################################################
-// Gets the flag indicating whether output is ready.
-//
-// Returns the flag indicating whether output is ready.
+// Requests to resume the simulation.
 //####################################################################################################
-Flag& System::get_flag_output_ready() {
-    return m_flag_output_ready;
+void System::resume() {
+    m_paused = false;
 }
 
 //####################################################################################################
-// Gets the flag indicating whether input is available.
+// Checks if the simulation is paused.
 //
-// Returns the flag indicating whether input is available.
+// Returns true if the simulation is paused, false otherwise.
 //####################################################################################################
-Flag& System::get_flag_input_available() {
-    return m_flag_input_available;
+bool System::is_paused() const {
+    return m_paused;
 }
 
 //####################################################################################################
-// Gets the flag indicating whether pause is requested.
-//
-// Returns the flag indicating whether pause is requested.
+// Requests the simulation to stop.
 //####################################################################################################
-Flag& System::get_flag_pause_requested() {
-    return m_flag_pause_requested;
+void System::stop() {
+    m_stopping = true;
 }
 
 //####################################################################################################
-// Gets the flag indicating whether stop is requested.
-//
-// Returns the flag indicating whether stop is requested.
+// Requests simulation output. Sets the output state to Requested if it was Idle. Otherwise, does
+// nothing.
 //####################################################################################################
-Flag& System::get_flag_stop_requested() {
-    return m_flag_stop_requested;
+void System::request_output() {
+    Output_state expected = Output_state::Idle;
+    m_output_state.compare_exchange_strong(expected, Output_state::Requested);
+}
+
+//####################################################################################################
+// Tries to get the simulation output.
+//
+// Returns true if the output was ready and sets the output state to Idle. Otherwise, returns false.
+//####################################################################################################
+bool System::try_get_output() {
+    Output_state expected = Output_state::Ready;
+    return m_output_state.compare_exchange_strong(expected, Output_state::Idle);
 }
 
 //####################################################################################################
@@ -574,23 +578,27 @@ std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv()
 }
 
 //####################################################################################################
-// Sets the wall input.
+// Sets the wall input and notifies the simulation that new wall data is available.
 //
 // p_wall: A vector containing the wall input data.
 //####################################################################################################
 void System::set_walls(const std::vector<float>& p_wall) {
+    m_flag_input_available.wait_unset();    // wait until the simulation has consumed the previous upload
     CUDA_CHECK(cudaMemcpy(m_wall_in.get(), p_wall.data(), m_width*m_height*sizeof(float), cudaMemcpyHostToDevice));
+    m_flag_input_available.set();
+    if(m_stopping) {
+        m_flag_input_available.unset();     // simulation shutting down --> won't consume --> leave no pending flag
+    }
 }
 
 //####################################################################################################
-// Copies the density and velocity output from the device to the host, and updates the related flags.
+// Copies the density and velocity output from the device to the host, and marks the output ready.
 //####################################################################################################
 void System::update_output() {
     CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(m_u_out.data(), m_u.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(m_v_out.data(), m_v.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
-    m_flag_output_in_progress.unset();
-    m_flag_output_ready.set();
+    m_output_state = Output_state::Ready;
 }
 
 //####################################################################################################
@@ -609,14 +617,12 @@ void System::update_walls() {
 
 //####################################################################################################
 // Wraps the interaction kernel call based on the velocity space size. Passes the related pointers
-// when output is requested.
+// when output is requested and sets the state to Processing.
 //####################################################################################################
 void System::interact() {
-    if(m_flag_output_requested.is_set()) {
-        m_flag_output_requested.unset();
-        m_flag_output_in_progress.set();
-    }
-    const bool output = m_flag_output_in_progress.is_set();
+    Output_state expected = Output_state::Requested;
+    m_output_state.compare_exchange_strong(expected, Output_state::Processing);
+    const bool output = (m_output_state == Output_state::Processing);
     float* d = output ? m_d.get() : nullptr;
     float* u = output ? m_u.get() : nullptr;
     float* v = output ? m_v.get() : nullptr;
@@ -655,23 +661,23 @@ void System::step() {
 //####################################################################################################
 void System::run() {
     try {
-        while(!m_flag_stop_requested.is_set()) {
+        while(!m_stopping) {
             if(m_flag_input_available.is_set()) {
                 update_walls();
             }
-            if(m_flag_pause_requested.is_set()) {
+            if(m_paused) {
                 std::this_thread::sleep_for(std::chrono::microseconds(1000));
                 continue;
             }
             step();
             CUDA_CHECK(cudaStreamSynchronize(0));
-            if(m_flag_output_in_progress.is_set()) {
+            if(m_output_state == Output_state::Processing) {
                 update_output();
             }
         }
     }
     catch(...) {
-        m_flag_stop_requested.set();
+        m_stopping = true;
         m_flag_input_available.unset();
         throw;
     }

@@ -64,7 +64,9 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
     m_window(sf::VideoMode({static_cast<unsigned int>(p_width), static_cast<unsigned int>(p_height)}, 32), p_title),
     m_pixels(p_width*p_height*4),
     m_sprite(m_texture)
-{}
+{
+    m_window.setKeyRepeatEnabled(false);
+}
 
 //########################################################################################################
 // Paints or wipes walls in the GUI.
@@ -258,13 +260,8 @@ void GUI::update_walls() {
     // propagate and increment wall pixel values inward layer by layer
     propagate_walls();
 
-    // send updated wall pixels to the system and handle the flags
-    m_system.get_flag_input_available().wait_unset();
+    // send the updated wall pixels to the system
     m_system.set_walls(m_wall);
-    m_system.get_flag_input_available().set();
-    if(m_system.get_flag_stop_requested().is_set()) {
-        m_system.get_flag_input_available().unset();
-    }
 }
 
 void GUI::run() {
@@ -272,11 +269,10 @@ void GUI::run() {
 
     try {
         refresh();
-        bool space_held = false;
         while(m_window.isOpen()) {
             while(const auto event = m_window.pollEvent()) {
                 if(event->is<sf::Event::Closed>()) {
-                    m_system.get_flag_stop_requested().set();
+                    m_system.stop();
                     m_window.close();
                     break;
                 }
@@ -291,20 +287,12 @@ void GUI::run() {
                     }
                 }
                 if(const auto* key = event->getIf<sf::Event::KeyPressed>()) {
-                    if(key->code == sf::Keyboard::Key::Space && !space_held) {
-                        space_held = true;
-                        Flag& flag_pause = m_system.get_flag_pause_requested();
-                        if(flag_pause.is_set()) {
-                            flag_pause.unset();
-                        }
-                        else {
-                            flag_pause.set();
-                        }
-                    }
-                }
-                if(const auto* key = event->getIf<sf::Event::KeyReleased>()) {
                     if(key->code == sf::Keyboard::Key::Space) {
-                        space_held = false;
+                        if(m_system.is_paused()) {
+                            m_system.resume();
+                        } else {
+                            m_system.pause();
+                        }
                     }
                 }
             }
@@ -314,7 +302,7 @@ void GUI::run() {
             }
         }
     } catch(...) {
-        m_system.get_flag_stop_requested().set();
+        m_system.stop();
         m_window.close();
         if(m_future.valid()) {
             try {
@@ -326,7 +314,7 @@ void GUI::run() {
         throw;
     }
 
-    m_system.get_flag_stop_requested().set();
+    m_system.stop();
     if(m_future.valid()) {
         m_future.get();
     }
@@ -346,16 +334,15 @@ void GUI::refresh() {
     if(m_y < 0 || m_y >= m_height) m_y = std::numeric_limits<int>::lowest();
 
     // request and wait for output
-    if(!m_system.get_flag_pause_requested().is_set()) {
-        m_system.get_flag_output_requested().set();
-        while(!m_system.get_flag_output_ready().is_set()) {
+    if(!m_system.is_paused()) {
+        m_system.request_output();
+        while(!m_system.try_get_output()) {
             if(m_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 m_future.get(); // Rethrows any simulation exception.
-                throw std::runtime_error("Simulation stopped before producing output.");
+                throw std::runtime_error("GUI::refresh: Simulation stopped before producing output.");
             }
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
-        m_system.get_flag_output_ready().unset();
     }
 
     // do actual refreshing

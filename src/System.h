@@ -4,9 +4,13 @@
 #include <vector>
 #include <utility>
 #include <memory>
+#include <atomic>
 
 #include "Flag.h"
 
+//########################################################################################################
+// Forward declaration for the cuRAND state structure used for random number generation on the GPU.
+//########################################################################################################
 struct curandStatePhilox4_32_10;
 typedef struct curandStatePhilox4_32_10 curandStatePhilox4_32_10_t;
 
@@ -31,17 +35,35 @@ public:
     System(const System&) = delete;
     System& operator=(const System&) = delete;
 
-    Flag& get_flag_output_requested();
-    Flag& get_flag_output_ready();
-    Flag& get_flag_input_available();
-    Flag& get_flag_pause_requested();
-    Flag& get_flag_stop_requested();
+    void request_output();
+    bool try_get_output();
+    void pause();
+    void resume();
+    bool is_paused() const;
+    void stop();
+    
     const std::vector<float>& get_density() const;
     std::pair<const std::vector<float>&, const std::vector<float>&> get_uv() const;
     void set_walls(const std::vector<float>& p_wall);
     void run();
 
 private:
+    //########################################################################################################
+    // Output state for managing the status of simulation output.
+    //
+    // States:
+    // - Idle: No output requested.
+    // - Requested: Output has been requested but not yet processed.
+    // - Processing: Output is being generated.
+    // - Ready: Output is ready to be consumed.
+    //########################################################################################################
+    enum class Output_state {
+        Idle,
+        Requested,
+        Processing,
+        Ready
+    };
+
     const int m_width;
     const int m_height;
     const int m_size;
@@ -56,12 +78,10 @@ private:
     std::vector<float> m_d_out;
     std::vector<float> m_u_out;
     std::vector<float> m_v_out;
-    Flag m_flag_output_requested;
-    Flag m_flag_output_in_progress;
-    Flag m_flag_output_ready;
     Flag m_flag_input_available;
-    Flag m_flag_pause_requested;
-    Flag m_flag_stop_requested;
+    std::atomic<Output_state> m_output_state{Output_state::Idle};
+    std::atomic<bool> m_stopping{false};
+    std::atomic<bool> m_paused{false};
 
     void update_output();
     void update_walls();
