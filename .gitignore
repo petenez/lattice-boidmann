@@ -1,5 +1,6 @@
 # CMake / Visual Studio build output
 build/
+build-ninja-*/
 .vs/
 x64/
 Debug/

@@ -4,13 +4,11 @@
         {
             "label": "Build LBM (Debug)",
             "type": "process",
-            "command": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Professional\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+            "command": "cmd.exe",
             "args": [
-                "--build",
-                "${workspaceFolder}\\build",
-                "--config",
-                "Debug",
-                "--parallel"
+                "/c",
+                "build-ninja.bat",
+                "Debug"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -24,13 +22,11 @@
         {
             "label": "Build LBM (Release)",
             "type": "process",
-            "command": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Professional\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+            "command": "cmd.exe",
             "args": [
-                "--build",
-                "${workspaceFolder}\\build",
-                "--config",
-                "Release",
-                "--parallel"
+                "/c",
+                "build-ninja.bat",
+                "Release"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
