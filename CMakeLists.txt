@@ -30,6 +30,7 @@ target_link_libraries(LBM PRIVATE
 # Keep the whole target on the dynamic CRT the rest of the project uses.
 if(MSVC)
     target_link_options(LBM PRIVATE "/NODEFAULTLIB:LIBCMT")
+    target_compile_options(LBM PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>)
 endif()
 
 add_custom_command(TARGET LBM POST_BUILD

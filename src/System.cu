@@ -448,6 +448,9 @@ System::System(const int p_width, const int p_height, const int p_size)
     m_d_out.resize(num_cells);
     m_u_out.resize(num_cells);
     m_v_out.resize(num_cells);
+    m_d_out_.resize(num_cells);
+    m_u_out_.resize(num_cells);
+    m_v_out_.resize(num_cells);
     m_wall_padded.assign((m_width + 2)*(m_height + 2), 0.0f);
 
     dim3 grid(m_width, m_height);
@@ -494,25 +497,46 @@ bool System::is_paused() const {
 //####################################################################################################
 void System::stop() {
     m_stopping = true;
+    wake();
+}
+
+//####################################################################################################
+// Wakes the simulation thread if it is waiting for something to happen. Taking the mutex before
+// notifying guarantees that a waiter that just evaluated its condition cannot miss the notification.
+//####################################################################################################
+void System::wake() {
+    { std::lock_guard<std::mutex> lock(m_wake_mutex); }
+    m_wake_cv.notify_all();
 }
 
 //####################################################################################################
 // Requests simulation output. Sets the output state to Requested if it was Idle. Otherwise, does
-// nothing.
+// nothing. The output is produced once the configured number of steps since the previous output has
+// been simulated.
 //####################################################################################################
 void System::request_output() {
     Output_state expected = Output_state::Idle;
-    m_output_state.compare_exchange_strong(expected, Output_state::Requested);
+    if(m_output_state.compare_exchange_strong(expected, Output_state::Requested)) {
+        wake();
+    }
 }
 
 //####################################################################################################
-// Tries to get the simulation output.
+// Tries to get the simulation output. On success, the arrays returned by get_density() and get_uv()
+// are replaced by the new output and stay unchanged until the next successful call.
 //
 // Returns true if the output was ready and sets the output state to Idle. Otherwise, returns false.
 //####################################################################################################
 bool System::try_get_output() {
-    Output_state expected = Output_state::Ready;
-    return m_output_state.compare_exchange_strong(expected, Output_state::Idle);
+    if(m_output_state != Output_state::Ready) {
+        return false;
+    }
+    // only this thread leaves the Ready state and the simulation does not write while it is set
+    m_d_out.swap(m_d_out_);
+    m_u_out.swap(m_u_out_);
+    m_v_out.swap(m_v_out_);
+    m_output_state = Output_state::Idle;
+    return true;
 }
 
 //####################################################################################################
@@ -559,15 +583,16 @@ void System::set_walls(const std::vector<float>& p_wall) {
     std::copy_n(&m_wall_padded[stride*m_height + 1], m_width, &m_wall_padded[1]);
     std::copy_n(&m_wall_padded[stride + 1], m_width, &m_wall_padded[stride*(m_height + 1) + 1]);
     m_wall_changed = true;
+    wake();
 }
 
 //####################################################################################################
 // Copies the density and velocity output from the device to the host, and marks the output ready.
 //####################################################################################################
 void System::update_output() {
-    CUDA_CHECK(cudaMemcpy(m_d_out.data(), m_d.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(m_u_out.data(), m_u.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(m_v_out.data(), m_v.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_d_out_.data(), m_d.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_u_out_.data(), m_u.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(m_v_out_.data(), m_v.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     m_output_state = Output_state::Ready;
 }
 
@@ -581,12 +606,16 @@ void System::update_walls() {
 }
 
 //####################################################################################################
-// Wraps the interaction kernel call based on the velocity space size. Passes the related pointers
-// when output is requested and sets the state to Processing.
+// Wraps the interaction kernel call based on the velocity space size. If output is requested and due,
+// passes the related pointers and sets the state to Processing.
 //####################################################################################################
 void System::interact() {
-    Output_state expected = Output_state::Requested;
-    m_output_state.compare_exchange_strong(expected, Output_state::Processing);
+    if(m_steps_until_output <= 0) {
+        Output_state expected = Output_state::Requested;
+        if(m_output_state.compare_exchange_strong(expected, Output_state::Processing)) {
+            m_steps_until_output = m_steps_per_frame;
+        }
+    }
     const bool output = (m_output_state == Output_state::Processing);
     float* d = output ? m_d.get() : nullptr;
     float* u = output ? m_u.get() : nullptr;
@@ -619,10 +648,13 @@ void System::step() {
     k_transport<<<grid, block>>>(m_width, m_size, m_state.get(), m_state_.get());
     CUDA_CHECK(cudaGetLastError());
     std::swap(m_state, m_state_);
+    --m_steps_until_output;
 }
 
 //####################################################################################################
 // Runs the simulation loop until a stop is requested. Handles input, output, and pause requests.
+// Output is produced every m_steps_per_frame steps. When output is due but has not been requested,
+// the simulation waits for the request instead of stepping further.
 //####################################################################################################
 void System::run() {
     try {
@@ -632,6 +664,13 @@ void System::run() {
             }
             if(m_paused) {
                 std::this_thread::sleep_for(std::chrono::microseconds(1000));
+                continue;
+            }
+            if(m_steps_until_output <= 0 && m_output_state != Output_state::Requested) {
+                std::unique_lock<std::mutex> lock(m_wake_mutex);
+                m_wake_cv.wait_for(lock, std::chrono::milliseconds(1), [this] {
+                    return m_stopping || m_wall_changed || m_output_state == Output_state::Requested;
+                });
                 continue;
             }
             step();

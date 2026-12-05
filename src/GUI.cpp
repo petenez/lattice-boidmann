@@ -333,16 +333,24 @@ void GUI::refresh() {
     m_y = static_cast<int>(std::round(mouse_position.y));
     if(m_y < 0 || m_y >= m_height) m_y = std::numeric_limits<int>::lowest();
 
-    // request and wait for output
+    // collect output if one has arrived and immediately request the next one: the output arrays stay
+    // stable until the next successful try_get_output. Never wait, so the window stays responsive.
     if(!m_system.is_paused()) {
-        m_system.request_output();
-        while(!m_system.try_get_output()) {
-            if(m_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                m_future.get(); // Rethrows any simulation exception.
-                throw std::runtime_error("GUI::refresh: Simulation stopped before producing output.");
-            }
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        if(m_system.try_get_output()) {
+            m_has_output = true;
+            m_system.request_output();
         }
+        else if(m_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            m_future.get(); // Rethrows any simulation exception.
+            throw std::runtime_error("GUI::refresh: Simulation stopped before producing output.");
+        }
+    }
+
+    // nothing to draw before the first output (the output arrays are still empty)
+    if(!m_has_output) {
+        m_system.request_output();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return;
     }
 
     // do actual refreshing
