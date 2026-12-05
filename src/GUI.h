@@ -29,8 +29,8 @@ private:
     int m_x = std::numeric_limits<int>::lowest();   // x-coordinate of the mouse
     int m_y = std::numeric_limits<int>::lowest();   // y-coordinate of the mouse
     bool m_has_output = false;                      // whether the simulation has delivered at least one output
-    std::vector<float> m_wall;                      // wall array for the simulation
-    std::future<void> m_future;                     // future for asynchronous tasks related to the simulation
+    std::vector<float> m_wall;                      // wall values (Manhattan distance map, 0 = no wall)
+    std::future<void> m_future;                     // future of the simulation thread (System::run)
     System& m_system;                               // reference to the simulation system
     sf::RenderWindow m_window;                      // SFML render window
     std::vector<std::uint8_t> m_pixels;             // pixel buffer for the simulation output
@@ -44,8 +44,8 @@ private:
     void set_all_walls();                           // set all cells as wall
     std::vector<int> get_wall_edges();              // get the edges of the walls
     void propagate_walls();                         // propagate and increment wall values inward layer-by-layer
-    void update_walls();                            // update the wall array
-    void refresh();                                 // refresh the display
+    void update_walls();                            // handle wall painting input and send the walls to the system
+    void refresh();                                 // collect new simulation output if available and redraw the window
     void update_pixels();                           // update the pixel buffer with the current simulation output
 };
 
