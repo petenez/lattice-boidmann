@@ -8,6 +8,11 @@
 #include <stdexcept>
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <memory>
 
 namespace {
     //####################################################################################################
@@ -157,7 +162,7 @@ void GUI::set_all_walls() {
 }
 
 //########################################################################################################
-// Gets the wall edge pixel indices.
+// Gets the wall edge pixel indices. Also sets the edge pixels to 1.
 //
 // Returns:
 // - A vector of the wall edge pixel indices.
@@ -264,10 +269,20 @@ void GUI::update_walls() {
     m_system.set_walls(m_wall);
 }
 
+//########################################################################################################
+// Runs the GUI. Starts the simulation thread (System::run), starts recording if m_record_from_start is
+// set, and then loops until the window is closed: handles window events (closing, brush size with the
+// mouse wheel, Space to pause/resume, R to start/stop recording), sends painted walls to the system and
+// refreshes the display. On exit, stops the simulation, waits for its thread and rethrows a GUI exception
+// (after printing any simulation exception), or a simulation exception on normal exit.
+//########################################################################################################
 void GUI::run() {
     m_future = std::async(std::launch::async, &System::run, &m_system);
 
     try {
+        if(m_record_from_start) {
+            start_recording();
+        }
         refresh();
         while(m_window.isOpen()) {
             while(const auto event = m_window.pollEvent()) {
@@ -292,6 +307,13 @@ void GUI::run() {
                             m_system.resume();
                         } else {
                             m_system.pause();
+                        }
+                    }
+                    if(key->code == sf::Keyboard::Key::R) {
+                        if(m_ffmpeg == nullptr) {
+                            start_recording();
+                        } else {
+                            stop_recording();
                         }
                     }
                 }
@@ -320,10 +342,16 @@ void GUI::run() {
     }
 }
 
+//########################################################################################################
+// Refreshes the window once and then sleeps to hold the target frame rate. If a new simulation output
+// has arrived, it is collected, the next output is requested and the frame is recorded (when recording).
+// Never waits for the simulation: without new output the previous one is redrawn together with the
+// paint circle at the mouse position. Nothing is drawn before the first output has arrived. Throws if the
+// simulation thread has ended before delivering output.
+//########################################################################################################
 void GUI::refresh() {
     time_point now = std::chrono::steady_clock::now();
     std::chrono::microseconds elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - m_time_prev);
-    //std::cout << std::round(1.0e6/elapsed.count()) << " fps" << std::endl;
     m_time_prev = now;
 
     const sf::Vector2i mouse_pixel = sf::Mouse::getPosition(m_window);
@@ -335,9 +363,11 @@ void GUI::refresh() {
 
     // collect output if one has arrived and immediately request the next one: the output arrays stay
     // stable until the next successful try_get_output. Never wait, so the window stays responsive.
+    bool fresh = false;     // whether a new simulation output arrived in this refresh
     if(!m_system.is_paused()) {
         if(m_system.try_get_output()) {
             m_has_output = true;
+            fresh = true;
             m_system.request_output();
         }
         else if(m_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -355,6 +385,10 @@ void GUI::refresh() {
 
     // do actual refreshing
     update_pixels();
+    if(fresh) {
+        record_frame();     // only new outputs, so recorded frames are exactly one simulation output apart
+                            // (every steps-per-frame simulation steps), with no duplicates while paused
+    }
     m_image = sf::Image({static_cast<unsigned int>(m_width), static_cast<unsigned int>(m_height)}, m_pixels.data());
     if (!m_texture.loadFromImage(m_image)) {
         throw std::runtime_error("GUI::refresh: failed to load texture.");
@@ -374,7 +408,12 @@ void GUI::refresh() {
 }
 
 //########################################################################################################
-// Updates the pixel buffer based on the current state of the simulation, and the paint circle.
+// Updates the pixel buffer from the most recently retrieved simulation output, the walls and the paint
+// circle around the mouse. Pixel color is set as follows:
+// - hue: direction of the per-cell mean velocity,
+// - saturation: speed and density, each normalized by its mean over the grid,
+// - brightness: density normalized by its mean, plus constant offsets for wall pixels and for pixels
+//   inside the paint circle (which wraps around the periodic boundaries).
 //########################################################################################################
 void GUI::update_pixels() {
     // get densities and velocities from the system
@@ -388,6 +427,7 @@ void GUI::update_pixels() {
         mass += d[ij];
         vel_mean += d[ij]*sqrt(u[ij]*u[ij] + v[ij]*v[ij]);
     }
+    // reciprocals
     const double _vel_mean = mass/vel_mean;
     const double _2pi = 0.5/M_PI;
     const double _d_mean = d.size()/mass;
@@ -436,5 +476,92 @@ void GUI::update_pixels() {
                 m_pixels[4*ij + 3] = 255;
             }
         }
+    }
+}
+
+//########################################################################################################
+// Destructor. Stops recording if it is active.
+//########################################################################################################
+GUI::~GUI() {
+    stop_recording();
+}
+
+//########################################################################################################
+// Starts recording the displayed simulation frames to a video file. The frames are piped as raw RGBA to
+// an ffmpeg process, which encodes them into an H.264 mp4 file named lbm_<timestamp>.mp4 in the
+// %USERPROFILE%\Videos\LBM folder. Requires an even window width and height and ffmpeg on the PATH. On
+// failure, an error is printed and the simulation continues without recording.
+//########################################################################################################
+void GUI::start_recording() {
+    if(m_ffmpeg != nullptr) {
+        return;
+    }
+    if(m_width%2 != 0 || m_height%2 != 0) {
+        std::cerr << "Recording requires an even window width and height.\n";
+        return;
+    }
+    char* raw_profile = nullptr;
+    size_t length = 0;
+    _dupenv_s(&raw_profile, &length, "USERPROFILE");
+    const std::unique_ptr<char, decltype(&std::free)> profile(raw_profile, &std::free);
+    if(profile == nullptr) {
+        std::cerr << "Recording failed: USERPROFILE is not set.\n";
+        return;
+    }
+    const std::filesystem::path directory = std::filesystem::path(profile.get()) / "Videos" / "LBM";
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if(error) {
+        std::cerr << "Recording failed: cannot create " << directory.string() << ": " << error.message() << "\n";
+        return;
+    }
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t now_seconds = std::chrono::system_clock::to_time_t(now);
+    const int milliseconds = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000
+    );
+    std::tm local_time;
+    localtime_s(&local_time, &now_seconds);
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local_time);
+    char millis[8];
+    std::snprintf(millis, sizeof(millis), "_%03d", milliseconds);
+    const std::filesystem::path file = directory / (std::string("lbm_") + stamp + millis + ".mp4");
+
+    const std::string command =
+        "ffmpeg -v error -y -f rawvideo -pix_fmt rgba -s " + std::to_string(m_width) + "x" + std::to_string(m_height)
+        + " -framerate " + std::to_string(m_video_fps) + " -i - -c:v libx264 -preset veryfast -crf 20 -threads 4"
+        + " -pix_fmt yuv420p \"" + file.string() + "\"";
+    m_ffmpeg = _popen(command.c_str(), "wb");
+    if(m_ffmpeg == nullptr) {
+        std::cerr << "Recording failed: cannot start ffmpeg (is it on the PATH?).\n";
+        return;
+    }
+    std::cout << "Recording to " << file.string() << std::endl;
+}
+
+//########################################################################################################
+// Stops recording. Closes the pipe and waits for ffmpeg to finish writing the video file. Does nothing
+// if not recording.
+//########################################################################################################
+void GUI::stop_recording() {
+    if(m_ffmpeg != nullptr) {
+        _pclose(m_ffmpeg);      // waits for ffmpeg to finish writing the file
+        m_ffmpeg = nullptr;
+        std::cout << "Recording finished." << std::endl;
+    }
+}
+
+//########################################################################################################
+// Sends the current pixel buffer to ffmpeg as one video frame. Does nothing if not recording. Stops
+// recording if writing fails.
+//########################################################################################################
+void GUI::record_frame() {
+    if(m_ffmpeg == nullptr) {
+        return;
+    }
+    if(std::fwrite(m_pixels.data(), 1, m_pixels.size(), m_ffmpeg) != m_pixels.size()) {
+        std::cerr << "Recording stopped: writing to ffmpeg failed (is ffmpeg on the PATH?).\n";
+        stop_recording();
     }
 }

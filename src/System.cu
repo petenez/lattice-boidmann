@@ -18,10 +18,10 @@ namespace {
     // Checks the result of a CUDA operation and throws an exception if it failed.
     //
     // Parameters:
-    //   p_error: The CUDA error code to check.
-    //   p_expression: The string representation of the CUDA expression.
-    //   p_file: The file in which the CUDA expression is located.
-    //   p_line: The line number of the CUDA expression.
+    // - p_error: The CUDA error code to check.
+    // - p_expression: The string representation of the CUDA expression.
+    // - p_file: The file in which the CUDA expression is located.
+    // - p_line: The line number of the CUDA expression.
     //########################################################################################################
     inline void cuda_check(cudaError_t p_error, const char* p_expression, const char* p_file, int p_line) {
         if(p_error != cudaSuccess) {
@@ -42,9 +42,9 @@ namespace {
     // Allocates zero-initialized device memory for p_num elements of type T.
     //
     // Parameters:
-    //   p_num: The number of elements to allocate.
+    // - p_num: The number of elements to allocate.
     // Returns:
-    //   A dev_ptr<T> pointing to the allocated device memory.
+    // - A dev_ptr<T> pointing to the allocated device memory.
     //########################################################################################################
     template <typename T>
     dev_ptr<T> device_alloc(const size_t p_num) {
@@ -59,10 +59,10 @@ namespace {
     // Initializes the state array with random values.
     //
     // Parameters:
-    //   p_width: The width of the cell grid.
-    //   p_size: The linear size of the velocity distribution.
-    //   p_state: The state array to initialize.
-    //   p_seed: The random seed.
+    // - p_width: The width of the cell grid.
+    // - p_size: The linear size of the velocity distribution.
+    // - p_state: The state array to initialize.
+    // - p_seed: The random seed.
     //########################################################################################################
     __global__ void k_initialize_state(const int p_width, const int p_size, float* p_state, unsigned long long p_seed) {
         const int k = threadIdx.x;
@@ -89,10 +89,10 @@ namespace {
     // Initializes the random number generators for each cell.
     //
     // Parameters:
-    //   p_width: The width of the cell grid.
-    //   p_height: The height of the cell grid.
-    //   p_rngs: The array of random number generators to initialize.
-    //   p_seed: The random seed.
+    // - p_width: The width of the cell grid.
+    // - p_height: The height of the cell grid.
+    // - p_rngs: The array of random number generators to initialize.
+    // - p_seed: The random seed.
     //########################################################################################################
     __global__ void k_initialize_rngs(
         const int p_width,
@@ -117,12 +117,12 @@ namespace {
     // Reduces the state array within a block to compute local mass and mean velocity.
     //
     // Parameters:
-    // - p_width: Width of the state array.
+    // - p_width: Width of the cell grid.
     // - p_size: Size of the velocity distribution.
     // - p_state: The state array.
     // - p_m: The output per-cell mass.
-    //   p_u_mean: The output per-cell mean velocity x-component.
-    //   p_v_mean: The output per-cell mean velocity y-component.
+    // - p_u_mean: The output per-cell mean velocity x-component.
+    // - p_v_mean: The output per-cell mean velocity y-component.
     //########################################################################################################
     template <int t_size>
     __device__ __forceinline__
@@ -159,11 +159,11 @@ namespace {
     // Interpolates the velocity distribution using bilinear interpolation.
     //
     // Parameters:
-    // - p_width: Width of the state array.
+    // - p_width: Width of the cell grid.
     // - p_size: Size of the velocity distribution.
     // - p_state: The state array.
-    // - p_i_: The x-coordinate of the cell.
-    // - p_j_: The y-coordinate of the cell.
+    // - p_i_: The x-coordinate of the cell (padded).
+    // - p_j_: The y-coordinate of the cell (padded).
     // - p_u: The velocity x-coordinate.
     // - p_v: The velocity y-coordinate.
     // Returns:
@@ -210,23 +210,23 @@ namespace {
 
     //########################################################################################################
     // Performs the interaction step for the simulation. Here, the boids
-    //   1. try to match their velocities with their peers within the cell (the velocity distribution is
+    // - 1. try to match their velocities with their peers within the cell (the velocity distribution is
     //   shrunk down in velocity space about the mean velocity),
-    //   2. pursue the goal velocity (the velocity distribution is translated radially and proportionally
+    // - 2. pursue the goal velocity (the velocity distribution is translated radially and proportionally
     //   to the difference of the mean velocity from the goal velocity),
-    //   3. incorporate random perturbations (the velocity distribution is translated by a small random
-    // step in velocity),
-    //   4. steer away from the soft walls (the velocity distribution is translated in reverse gradient
-    //direction).
+    // - 3. incorporate random perturbations (the velocity distribution is translated by a small random
+    //   step in velocity),
+    // - 4. steer away from the soft walls (the velocity distribution is translated in reverse gradient
+    //   direction).
     // The resulting distributions are capped and renormalized to retain the total mass. If all mass in a
     // cell is lost, it is reassigned to zero velocity. If requested, the output density and velocity arrays
     // are updated before changes are applied to the state array.
     //
     // Parameters:
-    // - p_width: Width of the state array.
+    // - p_width: Width of the cell grid.
     // - p_size: Size of the velocity distribution.
     // - p_state: The state array.
-    // - p_wall: The wall array.
+    // - p_wall: The padded wall array.
     // - p_rngs: The array of random number generator states.
     // - p_d_out: The output array for density. Nullptr if not requested.
     // - p_u_out: The output array for mean velocity x-component. Nullptr if not requested.
@@ -290,7 +290,7 @@ namespace {
         // - apply uniform translation to whole distribution:
         //   - translate radially toward goal velocity (step proportional to distance of mean velocity from goal velocity)
         //   - translate by random step
-        //   - translate by wall gradient
+        //   - translate in reverse wall gradient direction
         
         // known destination velocity = [shrink] + [translate] + [random] + [wall], solve for unknown source velocity:
         // u_dst = [c_shrink*(u_src - u_mean) + u_mean] + [c_trans*(vel_goal/|u_mean| - 1)*u_mean] + [u_rand] + [u_wall]
@@ -334,10 +334,10 @@ namespace {
     // Updates the periodic halo cells of the padded state array.
     //
     // Parameters:
-    //   p_width  - width of the state array
-    //   p_height - height of the state array
-    //   p_size   - size of the velocity space
-    //   p_state  - pointer to the state array
+    // - p_width  - Width of the cell grid.
+    // - p_height - Height of the cell grid.
+    // - p_size   - Size of the velocity space.
+    // - p_state  - Pointer to the state array.
     //########################################################################################################
     __global__ void k_update_boundaries(const int p_width, const int p_height, const int p_size, float* p_state) {
         const int i = blockIdx.x;
@@ -375,10 +375,10 @@ namespace {
     // on the corresponding discrete velocities.
     //
     // Parameters:
-    //   p_width  - Width of the state array.
-    //   p_size   - Size of the velocity space.
-    //   p_state  - The current state array.
-    //   p_state_ - The updated state array.
+    // - p_width  - Width of the cell grid.
+    // - p_size   - Size of the velocity space.
+    // - p_state  - The current state array.
+    // - p_state_ - The updated state array.
     //########################################################################################################
     __global__ void k_transport(const int p_width, const int p_size, float* p_state, float* p_state_) {
         const int k = threadIdx.x;
@@ -407,9 +407,9 @@ namespace {
 // Constructor for the System class. Initializes the simulation state and allocates device memory.
 //
 // Parameters:
-//   p_width  - Width of the simulation grid.
-//   p_height - Height of the simulation grid.
-//   p_size   - Size of the velocity space. Must be odd.
+// - p_width  - Width of the simulation grid.
+// - p_height - Height of the simulation grid.
+// - p_size   - Size of the velocity space. Must be odd.
 //########################################################################################################
 System::System(const int p_width, const int p_height, const int p_size)
     :
@@ -419,6 +419,9 @@ System::System(const int p_width, const int p_height, const int p_size)
 {
     if(p_size%2 == 0) {
         throw std::invalid_argument("System::System: p_size must be odd.");
+    }
+    if(!(p_size == 11 || p_size == 13)) {
+        throw std::invalid_argument("System::System: Only p_size 11 or 13 supported.");
     }
     if(p_width < 1 || p_height < 1 || p_size < 1) {
         throw std::invalid_argument("System::System: Dimensions must be positive.");
@@ -562,7 +565,7 @@ std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv()
 // which the simulation thread performs before its next step. Never waits for the simulation.
 //
 // Parameters:
-//   p_wall: A vector containing the wall input data (width*height values).
+// - p_wall: A vector containing the wall input data (width*height values).
 //####################################################################################################
 void System::set_walls(const std::vector<float>& p_wall) {
     if(p_wall.size() != static_cast<size_t>(m_width)*m_height) {
@@ -637,7 +640,8 @@ void System::interact() {
 }
 
 //####################################################################################################
-// Advances the simulation by one step (interaction + transport).
+// Advances the simulation by one step (interaction + boundary update + transport). Also decrements
+// the steps-until-output counter.
 //####################################################################################################
 void System::step() {
     interact();
@@ -690,7 +694,7 @@ void System::run() {
 // Deleter for device memory allocated with cudaMalloc.
 //
 // Parameters:
-//   p_pointer: Pointer to the device memory to be freed.
+// - p_pointer: Pointer to the device memory to be freed.
 //####################################################################################################
 void dev_deleter::operator()(void* p_pointer) const noexcept {
     const cudaError_t error = cudaFree(p_pointer);

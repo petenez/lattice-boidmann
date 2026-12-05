@@ -10,8 +10,6 @@
 // Main function for the interactive Lattice Boidmann simulation.
 //########################################################################################################
 int main() {
-    std::cout << std::fixed << std::setprecision(15);
-
     const int width = 1000;
     const int height = 1000;
     const int size = 13;
