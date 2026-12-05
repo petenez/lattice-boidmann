@@ -9,6 +9,10 @@ boids colliding with the walls and each other.
 The simulation runs on an NVIDIA GPU (CUDA), the window and input use SFML, and the frames you see can be
 recorded to an H.264 video through ffmpeg.
 
+## Demos
+
+An empty system - boids flock freely from a random initial state in the absence of any walls - https://youtu.be/YsWUwQAaOqM?si=vpM8UCmBnr1-fSp_ .
+
 ## The model
 
 **State.** The system is a `width * height` grid of cells with periodic boundaries (it wraps around in both
