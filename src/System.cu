@@ -14,7 +14,7 @@
 #include "System.h"
 
 namespace {
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Checks the result of a CUDA operation and throws an exception if it failed.
     //
     // Parameters:
@@ -22,7 +22,7 @@ namespace {
     // - p_expression: The string representation of the CUDA expression.
     // - p_file: The file in which the CUDA expression is located.
     // - p_line: The line number of the CUDA expression.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     inline void cuda_check(cudaError_t p_error, const char* p_expression, const char* p_file, int p_line) {
         if(p_error != cudaSuccess) {
             throw std::runtime_error(
@@ -32,20 +32,20 @@ namespace {
         }
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Macro for checking the result of a CUDA operation.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     #define CUDA_CHECK(expression) \
     cuda_check((expression), #expression, __FILE__, __LINE__)
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Allocates zero-initialized device memory for p_num elements of type T.
     //
     // Parameters:
     // - p_num: The number of elements to allocate.
     // Returns:
     // - A dev_ptr<T> pointing to the allocated device memory.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     template <typename T>
     dev_ptr<T> device_alloc(const size_t p_num) {
         void* pointer = nullptr;
@@ -55,7 +55,7 @@ namespace {
         return result;
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Initializes the state array with random values.
     //
     // Parameters:
@@ -63,7 +63,7 @@ namespace {
     // - p_size: The linear size of the velocity distribution.
     // - p_state: The state array to initialize.
     // - p_seed: The random seed.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     __global__ void k_initialize_state(const int p_width, const int p_size, float* p_state, unsigned long long p_seed) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -85,7 +85,7 @@ namespace {
         p_state[ijkl] = curand_uniform(&rng);
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Initializes the random number generators for each cell.
     //
     // Parameters:
@@ -93,7 +93,7 @@ namespace {
     // - p_height: The height of the cell grid.
     // - p_rngs: The array of random number generators to initialize.
     // - p_seed: The random seed.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     __global__ void k_initialize_rngs(
         const int p_width,
         const int p_height,
@@ -107,13 +107,13 @@ namespace {
         }
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Block-wise reduction for computing means of the state array within a block.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     template <int t_size>
     using reduce = cub::BlockReduce<float, t_size, cub::BLOCK_REDUCE_WARP_REDUCTIONS, t_size>;
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Reduces the state array within a block to compute local mass and mean velocity.
     //
     // Parameters:
@@ -123,7 +123,7 @@ namespace {
     // - p_m: The output per-cell mass.
     // - p_u_mean: The output per-cell mean velocity x-component.
     // - p_v_mean: The output per-cell mean velocity y-component.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     template <int t_size>
     __device__ __forceinline__
     void k_reduce_means(const int p_width, const int p_size, float* p_state, float& p_m, float& p_u_mean, float& p_v_mean) {
@@ -155,7 +155,7 @@ namespace {
         __syncthreads();
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Interpolates the velocity distribution using bilinear interpolation.
     //
     // Parameters:
@@ -168,7 +168,7 @@ namespace {
     // - p_v: The velocity y-coordinate.
     // Returns:
     // - The interpolated density at the given velocity.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     __device__ __forceinline__
     float k_interpolate(
         const int p_width,
@@ -208,7 +208,7 @@ namespace {
         return (1.0f - dx)*(1.0f - dy)*d00 + dx*(1.0f - dy)*d10 + (1.0f - dx)*dy*d01 + dx*dy*d11;
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Performs the interaction step for the simulation. Here, the boids
     // - 1. try to match their velocities with their peers within the cell (the velocity distribution is
     //   shrunk down in velocity space about the mean velocity),
@@ -231,7 +231,7 @@ namespace {
     // - p_d_out: The output array for density. Nullptr if not requested.
     // - p_u_out: The output array for mean velocity x-component. Nullptr if not requested.
     // - p_v_out: The output array for mean velocity y-component. Nullptr if not requested.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     template <int t_size>
     __global__ void k_interact(
         const int p_width,
@@ -330,7 +330,7 @@ namespace {
         }
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Updates the periodic halo cells of the padded state array.
     //
     // Parameters:
@@ -338,7 +338,7 @@ namespace {
     // - p_height - Height of the cell grid.
     // - p_size   - Size of the velocity space.
     // - p_state  - Pointer to the state array.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     __global__ void k_update_boundaries(const int p_width, const int p_height, const int p_size, float* p_state) {
         const int i = blockIdx.x;
         const int j = blockIdx.y;
@@ -370,7 +370,7 @@ namespace {
         }
     }
 
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Performs the transport step for the simulation. Density is transported to neighboring cells based
     // on the corresponding discrete velocities.
     //
@@ -379,7 +379,7 @@ namespace {
     // - p_size   - Size of the velocity space.
     // - p_state  - The current state array.
     // - p_state_ - The updated state array.
-    //########################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
     __global__ void k_transport(const int p_width, const int p_size, float* p_state, float* p_state_) {
         const int k = threadIdx.x;
         const int l = threadIdx.y;
@@ -403,14 +403,14 @@ namespace {
     }
 }   // namespace
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Constructor for the System class. Initializes the simulation state and allocates device memory.
 //
 // Parameters:
 // - p_width  - Width of the simulation grid.
 // - p_height - Height of the simulation grid.
 // - p_size   - Size of the velocity space. Must be odd.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 System::System(const int p_width, const int p_height, const int p_size)
     :
     m_width(p_width),
@@ -472,51 +472,51 @@ System::System(const int p_width, const int p_height, const int p_size)
     CUDA_CHECK(cudaStreamSynchronize(0));
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Requests to pause the simulation.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::pause() {
     m_paused = true;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Requests to resume the simulation.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::resume() {
     m_paused = false;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Checks if the simulation is paused.
 //
 // Returns true if the simulation is paused, false otherwise.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 bool System::is_paused() const {
     return m_paused;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Requests the simulation to stop.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::stop() {
     m_stopping = true;
     wake();
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Wakes the simulation thread if it is waiting for something to happen. Taking the mutex before
 // notifying guarantees that a waiter that just evaluated its condition cannot miss the notification.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::wake() {
     { std::lock_guard<std::mutex> lock(m_wake_mutex); }
     m_wake_cv.notify_all();
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Requests simulation output. Sets the output state to Requested if it was Idle. Otherwise, does
 // nothing. The output is produced once the configured number of steps since the previous output has
 // been simulated.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::request_output() {
     Output_state expected = Output_state::Idle;
     if(m_output_state.compare_exchange_strong(expected, Output_state::Requested)) {
@@ -524,12 +524,12 @@ void System::request_output() {
     }
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Tries to get the simulation output. On success, the arrays returned by get_density() and get_uv()
 // are replaced by the new output and stay unchanged until the next successful call.
 //
 // Returns true if the output was ready and sets the output state to Idle. Otherwise, returns false.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 bool System::try_get_output() {
     if(m_output_state != Output_state::Ready) {
         return false;
@@ -542,31 +542,31 @@ bool System::try_get_output() {
     return true;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Gets the density output.
 //
 // Returns the density output.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 const std::vector<float>& System::get_density() const {
     return m_d_out;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Gets the velocity output (u and v components).
 //
 // Returns a pair of vectors containing the u and v velocity components.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 std::pair<const std::vector<float>&, const std::vector<float>&> System::get_uv() const {
     return {m_u_out, m_v_out};
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Sets the wall input. The data is padded with a periodic halo on the host and staged for upload,
 // which the simulation thread performs before its next step. Never waits for the simulation.
 //
 // Parameters:
 // - p_wall: A vector containing the wall input data (width*height values).
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::set_walls(const std::vector<float>& p_wall) {
     if(p_wall.size() != static_cast<size_t>(m_width)*m_height) {
         throw std::invalid_argument("System::set_walls: Wall data size does not match the grid size.");
@@ -589,9 +589,9 @@ void System::set_walls(const std::vector<float>& p_wall) {
     wake();
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Copies the density and velocity output from the device to the host, and marks the output ready.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::update_output() {
     CUDA_CHECK(cudaMemcpy(m_d_out_.data(), m_d.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(m_u_out_.data(), m_u.get(), m_width*m_height*sizeof(float), cudaMemcpyDeviceToHost));
@@ -599,19 +599,19 @@ void System::update_output() {
     m_output_state = Output_state::Ready;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Uploads the staged padded wall array to the device.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::update_walls() {
     std::lock_guard<std::mutex> lock(m_wall_mutex);
     CUDA_CHECK(cudaMemcpy(m_wall.get(), m_wall_padded.data(), m_wall_padded.size()*sizeof(float), cudaMemcpyHostToDevice));
     m_wall_changed = false;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Wraps the interaction kernel call based on the velocity space size. If output is requested and due,
 // passes the related pointers and sets the state to Processing.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::interact() {
     if(m_steps_until_output <= 0) {
         Output_state expected = Output_state::Requested;
@@ -639,10 +639,10 @@ void System::interact() {
     CUDA_CHECK(cudaGetLastError());
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Advances the simulation by one step (interaction + boundary update + transport). Also decrements
 // the steps-until-output counter.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::step() {
     interact();
     dim3 grid(m_width, m_height);
@@ -655,11 +655,11 @@ void System::step() {
     --m_steps_until_output;
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Runs the simulation loop until a stop is requested. Handles input, output, and pause requests.
 // Output is produced every m_steps_per_frame steps. When output is due but has not been requested,
 // the simulation waits for the request instead of stepping further.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void System::run() {
     try {
         while(!m_stopping) {
@@ -690,12 +690,12 @@ void System::run() {
     }
 }
 
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 // Deleter for device memory allocated with cudaMalloc.
 //
 // Parameters:
 // - p_pointer: Pointer to the device memory to be freed.
-//####################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 void dev_deleter::operator()(void* p_pointer) const noexcept {
     const cudaError_t error = cudaFree(p_pointer);
     if(error != cudaSuccess) {

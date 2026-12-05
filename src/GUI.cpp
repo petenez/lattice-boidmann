@@ -15,7 +15,7 @@
 #include <memory>
 
 namespace {
-    //####################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////
     // Wraps an index around the given dimension for periodic boundary conditions.
     //
     // Parameters:
@@ -23,12 +23,12 @@ namespace {
     // - p_dimension: The size of the dimension.
     //
     // Returns the wrapped index within the range [0, p_dimension-1].
-    //####################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////
     inline int wrap(const int p_i, const int p_dimension) {
         return p_i < 0 ? p_i + p_dimension : (p_i >= p_dimension ? p_i - p_dimension : p_i);
     }
 
-    //####################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////
     // Gets the linear index of the nth neighbor to the current pixel. Takes periodic boundary conditions into
     // account.
     //
@@ -39,7 +39,7 @@ namespace {
     // - m_height: The height of the grid.
     //
     // Returns the linear index of the nth neighboring pixel.
-    //####################################################################################################
+    //////////////////////////////////////////////////////////////////////////////////////////////////////
     inline int neighbor(const int p_ij, const int p_n, const int m_width, const int m_height) {
         // pixel offsets: right, up*, left, down*
         // * positive y axis points up, computer graphics is stupid.
@@ -51,7 +51,7 @@ namespace {
     };
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Constructor for the GUI class.
 // 
 // Parameters:
@@ -59,7 +59,7 @@ namespace {
 // - p_height: The height of the GUI window.
 // - p_title: The title of the GUI window.
 // - p_system: Reference to the system object associated with the GUI.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 GUI::GUI(const int p_width, const int p_height, const std::string& p_title, System& p_system)
     :
     m_width(p_width),
@@ -73,7 +73,7 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
     m_window.setKeyRepeatEnabled(false);
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Paints or wipes walls in the GUI.
 //
 // Parameters:
@@ -81,7 +81,7 @@ GUI::GUI(const int p_width, const int p_height, const std::string& p_title, Syst
 //
 // Returns:
 // - True if any pixels were modified, false otherwise.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 bool GUI::paint_walls(const bool p_is_draw) {
     bool draw = p_is_draw;
     bool wipe = !p_is_draw;
@@ -122,9 +122,9 @@ bool GUI::paint_walls(const bool p_is_draw) {
     return modified;
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Resets all wall pixels to indeterminate state.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::reset_walls() {
     #pragma omp parallel for
     for(int ij = 0; ij < m_width*m_height; ++ij) {
@@ -134,12 +134,12 @@ void GUI::reset_walls() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Checks if all pixels are set as wall.
 //
 // Returns:
 // - True if all pixels are set, false otherwise.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 bool GUI::is_all_walls() {
     bool any_zeros = false;
     #pragma omp parallel for reduction(||: any_zeros)
@@ -151,9 +151,9 @@ bool GUI::is_all_walls() {
     return !any_zeros;
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Sets all pixels to 1.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::set_all_walls() {
     #pragma omp parallel for
     for(int ij = 0; ij < m_width*m_height; ++ij) {
@@ -161,12 +161,12 @@ void GUI::set_all_walls() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Gets the wall edge pixel indices. Also sets the edge pixels to 1.
 //
 // Returns:
 // - A vector of the wall edge pixel indices.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 std::vector<int> GUI::get_wall_edges() {
     std::vector<int> curr;
     #pragma omp parallel
@@ -197,9 +197,9 @@ std::vector<int> GUI::get_wall_edges() {
     return curr;
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Propagates and increments wall pixel values inward layer by layer.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::propagate_walls() {
     // find wall edge pixels first
     std::vector<int> curr = get_wall_edges();
@@ -235,10 +235,10 @@ void GUI::propagate_walls() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Updates wall pixels based on user input and sends to the system. The wall pixel values form a Manhattan
 // distance map from non-wall pixels.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::update_walls() {
     bool is_draw;
     if(sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
@@ -269,13 +269,13 @@ void GUI::update_walls() {
     m_system.set_walls(m_wall);
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Runs the GUI. Starts the simulation thread (System::run), starts recording if m_record_from_start is
 // set, and then loops until the window is closed: handles window events (closing, brush size with the
 // mouse wheel, Space to pause/resume, R to start/stop recording), sends painted walls to the system and
 // refreshes the display. On exit, stops the simulation, waits for its thread and rethrows a GUI exception
 // (after printing any simulation exception), or a simulation exception on normal exit.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::run() {
     m_future = std::async(std::launch::async, &System::run, &m_system);
 
@@ -342,13 +342,13 @@ void GUI::run() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Refreshes the window once and then sleeps to hold the target frame rate. If a new simulation output
 // has arrived, it is collected, the next output is requested and the frame is recorded (when recording).
 // Never waits for the simulation: without new output the previous one is redrawn together with the
 // paint circle at the mouse position. Nothing is drawn before the first output has arrived. Throws if the
 // simulation thread has ended before delivering output.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::refresh() {
     time_point now = std::chrono::steady_clock::now();
     std::chrono::microseconds elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - m_time_prev);
@@ -407,14 +407,14 @@ void GUI::refresh() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Updates the pixel buffer from the most recently retrieved simulation output, the walls and the paint
 // circle around the mouse. Pixel color is set as follows:
 // - hue: direction of the per-cell mean velocity,
 // - saturation: speed and density, each normalized by its mean over the grid,
 // - brightness: density normalized by its mean, plus constant offsets for wall pixels and for pixels
 //   inside the paint circle (which wraps around the periodic boundaries).
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::update_pixels() {
     // get densities and velocities from the system
     const std::vector<float>& d = m_system.get_density();
@@ -479,19 +479,19 @@ void GUI::update_pixels() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Destructor. Stops recording if it is active.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 GUI::~GUI() {
     stop_recording();
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Starts recording the displayed simulation frames to a video file. The frames are piped as raw RGBA to
 // an ffmpeg process, which encodes them into an H.264 mp4 file named lbm_<timestamp>.mp4 in the
 // %USERPROFILE%\Videos\LBM folder. Requires an even window width and height and ffmpeg on the PATH. On
 // failure, an error is printed and the simulation continues without recording.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::start_recording() {
     if(m_ffmpeg != nullptr) {
         return;
@@ -540,10 +540,10 @@ void GUI::start_recording() {
     std::cout << "Recording to " << file.string() << std::endl;
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Stops recording. Closes the pipe and waits for ffmpeg to finish writing the video file. Does nothing
 // if not recording.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::stop_recording() {
     if(m_ffmpeg != nullptr) {
         _pclose(m_ffmpeg);      // waits for ffmpeg to finish writing the file
@@ -552,10 +552,10 @@ void GUI::stop_recording() {
     }
 }
 
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Sends the current pixel buffer to ffmpeg as one video frame. Does nothing if not recording. Stops
 // recording if writing fails.
-//########################################################################################################
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
 void GUI::record_frame() {
     if(m_ffmpeg == nullptr) {
         return;
