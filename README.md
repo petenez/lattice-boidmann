@@ -13,6 +13,8 @@ recorded to an H.264 video through ffmpeg.
 
 An empty system - boids flock freely from a random initial state in the absence of any walls - https://youtu.be/YsWUwQAaOqM?si=vpM8UCmBnr1-fSp_ .
 
+Box walls system - boids start out with a random initial state within a box - https://youtu.be/K_w56P-O8Ek?si=2FsMH-cH0CcuRPLM .
+
 ## The model
 
 **State.** The system is a `width * height` grid of cells with periodic boundaries (it wraps around in both
