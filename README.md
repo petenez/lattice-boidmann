@@ -17,6 +17,8 @@ Box walls system - boids start out with a random initial state within a box - ht
 
 A forest - boids start out with a random initial state within a forest - https://youtu.be/JNNPJIEEg4Q?si=J4Df5O5CGWlNwnnN .
 
+Tesla valve - boids end up in a Tesla valve whose direction is changed midway through the simulation - https://www.youtube.com/watch?v=V4BGr02Cdl4 .
+
 ## The model
 
 **State.** The system is a `width * height` grid of cells with periodic boundaries (it wraps around in both
