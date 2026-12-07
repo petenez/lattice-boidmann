@@ -11,13 +11,13 @@ recorded to an H.264 video through ffmpeg.
 
 ## Demos
 
-An empty system - boids flock freely from a random initial state in the absence of any walls - https://youtu.be/YsWUwQAaOqM?si=vpM8UCmBnr1-fSp_ .
+* An empty system - boids flock freely from a random initial state in the absence of any walls - https://youtu.be/YsWUwQAaOqM?si=vpM8UCmBnr1-fSp_ .
 
-Box walls system - boids start out with a random initial state within a box - https://youtu.be/K_w56P-O8Ek?si=2FsMH-cH0CcuRPLM .
+* Box walls system - boids start out with a random initial state within a box - https://youtu.be/K_w56P-O8Ek?si=2FsMH-cH0CcuRPLM .
 
-A forest - boids start out with a random initial state within a forest - https://youtu.be/JNNPJIEEg4Q?si=J4Df5O5CGWlNwnnN .
+* A forest - boids start out with a random initial state within a forest - https://youtu.be/JNNPJIEEg4Q?si=J4Df5O5CGWlNwnnN .
 
-Tesla valve - boids end up in a Tesla valve whose direction is changed midway through the simulation - https://www.youtube.com/watch?v=V4BGr02Cdl4 .
+* Tesla valve - boids end up in a Tesla valve whose direction is changed midway through the simulation - https://www.youtube.com/watch?v=V4BGr02Cdl4 .
 
 ## The model
 
